@@ -1,0 +1,220 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public/partner-visible study profile for a user without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "bio": { "type": "string", "maxLength": 240 },
+        "avatarDataUrl": { "type": "string", "maxLength": 70000 },
+        "bannerDataUrl": { "type": "string", "maxLength": 150000 },
+        "coupleCode": { "type": "string", "maxLength": 32 },
+        "dailyGoalTasks": { "type": "integer" },
+        "currentStreak": { "type": "integer" },
+        "longestStreak": { "type": "integer" },
+        "lastCompletedDate": { "type": "string", "maxLength": 16 },
+        "completionDates": { "type": "array", "description": "Bounded list of up to 365 YYYY-MM-DD strings" },
+        "totalFocusMinutes": { "type": "integer" },
+        "totalTasksCompleted": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "coupleCode", "dailyGoalTasks", "currentStreak", "longestStreak", "totalFocusMinutes", "totalTasksCompleted", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document containing user email.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "CoupleSpace": {
+      "title": "CoupleSpace",
+      "description": "Shared workspace linking two partners via a secret Bond Code.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 8, "maxLength": 24, "pattern": "^COUPLE-[A-Z0-9]+$" },
+        "partnerAId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partnerAName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "partnerBId": { "type": "string", "maxLength": 128 },
+        "partnerBName": { "type": "string", "maxLength": 80 },
+        "coupleStreak": { "type": "integer" },
+        "longestCoupleStreak": { "type": "integer" },
+        "combinedWeeklyGoalTasks": { "type": "integer" },
+        "combinedWeeklyGoalMinutes": { "type": "integer" },
+        "sharedPomodoro": { "type": "object" },
+        "unlockedMilestones": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "partnerAId", "partnerAName", "partnerBId", "partnerBName", "coupleStreak", "longestCoupleStreak", "combinedWeeklyGoalTasks", "combinedWeeklyGoalMinutes", "sharedPomodoro", "unlockedMilestones", "createdAt", "updatedAt"]
+    },
+    "TaskItem": {
+      "title": "TaskItem",
+      "description": "Smart to-do task with column, alarm, timer, subtasks, recurrence, and partner visibility.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedByName": { "type": "string", "maxLength": 80 },
+        "coupleCode": { "type": "string", "maxLength": 32 },
+        "memberIds": { "type": "array" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "column": { "type": "string", "enum": ["today", "tomorrow", "backlog"] },
+        "dateStr": { "type": "string", "maxLength": 16 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "alarmTime": { "type": "string", "maxLength": 10 },
+        "timerMinutes": { "type": "integer" },
+        "repeatRule": { "type": "string", "enum": ["none", "daily", "weekly"] },
+        "visibility": { "type": "string", "enum": ["shared", "private"] },
+        "completed": { "type": "boolean" },
+        "subtasks": { "type": "array" },
+        "completedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "assignedByUid", "assignedByName", "coupleCode", "memberIds", "title", "column", "dateStr", "subject", "priority", "alarmTime", "timerMinutes", "repeatRule", "visibility", "completed", "subtasks", "completedAtMs", "createdAt", "updatedAt"]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Date-anchored exam, sample paper, or study deadline with alarm and couple visibility.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "coupleCode": { "type": "string", "maxLength": 32 },
+        "memberIds": { "type": "array" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "dateStr": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "alarmTime": { "type": "string", "maxLength": 10 },
+        "eventType": { "type": "string", "enum": ["exam", "paper", "deadline", "study"] },
+        "visibility": { "type": "string", "enum": ["shared", "private"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "coupleCode", "memberIds", "title", "dateStr", "alarmTime", "eventType", "visibility", "createdAt", "updatedAt"]
+    },
+    "ActivityLogItem": {
+      "title": "ActivityLogItem",
+      "description": "System notification and mutual activity feed record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "coupleCode": { "type": "string", "maxLength": 32 },
+        "memberIds": { "type": "array" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "eventType": { "type": "string", "enum": ["completed", "alarm", "rollover", "assigned", "ping", "milestone", "pomodoro", "message"] },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorId", "actorName", "coupleCode", "memberIds", "message", "eventType", "createdAtMs", "createdAt"]
+    },
+    "StudySession": {
+      "title": "StudySession",
+      "description": "Logged Pomodoro, Stopwatch, or Duo focus session.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "coupleCode": { "type": "string", "maxLength": 32 },
+        "memberIds": { "type": "array" },
+        "mode": { "type": "string", "enum": ["pomodoro", "stopwatch", "duo"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "durationMinutes": { "type": "integer" },
+        "dateStr": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "coupleCode", "memberIds", "mode", "subject", "durationMinutes", "dateStr", "createdAtMs", "createdAt"]
+    },
+    "MotivationPing": {
+      "title": "MotivationPing",
+      "description": "Encouragement nudge sent from one partner to the other.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "coupleCode": { "type": "string", "minLength": 8, "maxLength": 24, "pattern": "^COUPLE-[A-Z0-9]+$" },
+        "memberIds": { "type": "array" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "read": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fromUid", "fromName", "toUid", "coupleCode", "memberIds", "message", "read", "createdAtMs", "createdAt"]
+    },
+    "PartnerMessage": {
+      "title": "PartnerMessage",
+      "description": "Text message, compressed screenshot/photo, or shared To-Do/Completed list snapshot between paired partners.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "coupleCode": { "type": "string", "minLength": 8, "maxLength": 24, "pattern": "^COUPLE-[A-Z0-9]+$" },
+        "memberIds": { "type": "array" },
+        "kind": { "type": "string", "enum": ["text", "photo", "task-list"] },
+        "text": { "type": "string", "maxLength": 1000 },
+        "imageDataUrl": { "type": "string", "maxLength": 250000 },
+        "listSummary": { "type": "string", "maxLength": 2500 },
+        "read": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fromUid", "fromName", "toUid", "coupleCode", "memberIds", "kind", "text", "imageDataUrl", "listSummary", "read", "createdAtMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User study profile (non-PII fields readable by owner and linked partner)."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII document strictly accessible by the owning user."
+    },
+    "/couples/{coupleCode}": {
+      "schema": { "$ref": "#/entities/CoupleSpace" },
+      "description": "Couple pairing workspace indexed by Bond Code."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskItem" },
+      "description": "Smart to-do tasks with personal and couple visibility."
+    },
+    "/calendarEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/CalendarEvent" },
+      "description": "Exam countdowns and calendar events."
+    },
+    "/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/ActivityLogItem" },
+      "description": "Notification and mutual activity stream entries."
+    },
+    "/studySessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/StudySession" },
+      "description": "Logged Pomodoro, Stopwatch, and Duo study sessions."
+    },
+    "/pings/{pingId}": {
+      "schema": { "$ref": "#/entities/MotivationPing" },
+      "description": "Partner motivation nudges."
+    },
+    "/partnerMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/PartnerMessage" },
+      "description": "Partner text messages, compressed screenshots/photos, and shared task list cards."
+    }
+  }
+}

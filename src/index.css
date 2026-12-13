@@ -1,0 +1,345 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root,
+  [data-theme="midnight"] {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --bg-canvas: #0d1017;
+    --bg-surface: #141822;
+    --bg-elevated: #1a202d;
+    --bg-subtle: #22293a;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --text-primary: #f4f6fa;
+    --text-secondary: #c9d1df;
+    --text-muted: #8490a7;
+    --accent: #f59e0b;
+    --accent-hover: #fbbf24;
+    --accent-fg: #0d1017;
+    --accent-soft: rgba(245, 158, 11, 0.14);
+  }
+
+  [data-theme="neon"] {
+    --bg-canvas: #090c14;
+    --bg-surface: #101522;
+    --bg-elevated: #161d2f;
+    --bg-subtle: #1e273e;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --text-primary: #eefaf9;
+    --text-secondary: #bdd8dc;
+    --text-muted: #7aa3ad;
+    --accent: #00e5c3;
+    --accent-hover: #38f2d6;
+    --accent-fg: #051614;
+    --accent-soft: rgba(0, 229, 195, 0.14);
+  }
+
+  [data-theme="romantic"] {
+    --bg-canvas: #150b12;
+    --bg-surface: #1e1019;
+    --bg-elevated: #281622;
+    --bg-subtle: #351d2d;
+    --border-hairline: rgba(255, 210, 225, 0.09);
+    --text-primary: #fff4f7;
+    --text-secondary: #ebd0da;
+    --text-muted: #b88c9d;
+    --accent: #f45b8c;
+    --accent-hover: #fb7ba3;
+    --accent-fg: #1d0711;
+    --accent-soft: rgba(244, 91, 140, 0.16);
+  }
+
+  [data-theme="aurora"] {
+    --bg-canvas: #081318;
+    --bg-surface: #0f1d24;
+    --bg-elevated: #152730;
+    --bg-subtle: #1d3440;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --text-primary: #f0fdfa;
+    --text-secondary: #b6dfd9;
+    --text-muted: #73a8a0;
+    --accent: #2dd4bf;
+    --accent-hover: #5eead4;
+    --accent-fg: #051b1a;
+    --accent-soft: rgba(45, 212, 191, 0.14);
+  }
+
+  [data-theme="sunset"] {
+    --bg-canvas: #150e16;
+    --bg-surface: #1e1520;
+    --bg-elevated: #271b29;
+    --bg-subtle: #332436;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --text-primary: #fff4f5;
+    --text-secondary: #e6ccd4;
+    --text-muted: #b08d99;
+    --accent: #fb7185;
+    --accent-hover: #fda4af;
+    --accent-fg: #1c080e;
+    --accent-soft: rgba(251, 113, 133, 0.15);
+  }
+
+  [data-theme="royal"] {
+    --bg-canvas: #0e0d11;
+    --bg-surface: #16141b;
+    --bg-elevated: #1e1c25;
+    --bg-subtle: #282532;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --text-primary: #fcfbf5;
+    --text-secondary: #d8d5cc;
+    --text-muted: #989389;
+    --accent: #eab308;
+    --accent-hover: #facc15;
+    --accent-fg: #181304;
+    --accent-soft: rgba(234, 179, 8, 0.15);
+  }
+
+  [data-theme="forest"] {
+    --bg-canvas: #0b120f;
+    --bg-surface: #121c17;
+    --bg-elevated: #18261f;
+    --bg-subtle: #20322a;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --text-primary: #effaf5;
+    --text-secondary: #bad8c9;
+    --text-muted: #7da391;
+    --accent: #34d399;
+    --accent-hover: #6ee7b7;
+    --accent-fg: #051c12;
+    --accent-soft: rgba(52, 211, 153, 0.14);
+  }
+
+  [data-theme="espresso"] {
+    --bg-canvas: #130f0c;
+    --bg-surface: #1c1612;
+    --bg-elevated: #251d18;
+    --bg-subtle: #312720;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --text-primary: #fbf6ef;
+    --text-secondary: #decbb8;
+    --text-muted: #a68e79;
+    --accent: #f59e0b;
+    --accent-hover: #fbbf24;
+    --accent-fg: #1a1107;
+    --accent-soft: rgba(245, 158, 11, 0.14);
+  }
+
+  [data-theme="twilight"] {
+    --bg-canvas: #0d0f1a;
+    --bg-surface: #141727;
+    --bg-elevated: #1c2036;
+    --bg-subtle: #252b47;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --text-primary: #f2f4ff;
+    --text-secondary: #c5cbe8;
+    --text-muted: #848db5;
+    --accent: #818cf8;
+    --accent-hover: #a5b4fc;
+    --accent-fg: #0d0f1a;
+    --accent-soft: rgba(129, 140, 248, 0.15);
+  }
+
+  [data-theme="daylight"] {
+    --bg-canvas: #f6f7f9;
+    --bg-surface: #ffffff;
+    --bg-elevated: #f1f3f6;
+    --bg-subtle: #e6e9ef;
+    --border-hairline: rgba(15, 23, 42, 0.08);
+    --text-primary: #111827;
+    --text-secondary: #4b5563;
+    --text-muted: #6b7280;
+    --accent: #e11d48;
+    --accent-hover: #be123c;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(225, 29, 72, 0.1);
+  }
+
+  [data-theme="paper"] {
+    --bg-canvas: #f7f3eb;
+    --bg-surface: #fffdf9;
+    --bg-elevated: #f1ebe0;
+    --bg-subtle: #e5dccb;
+    --border-hairline: rgba(65, 45, 22, 0.1);
+    --text-primary: #271e15;
+    --text-secondary: #534334;
+    --text-muted: #84715f;
+    --accent: #b45309;
+    --accent-hover: #92400e;
+    --accent-fg: #fffdf9;
+    --accent-soft: rgba(180, 83, 9, 0.11);
+  }
+
+  html,
+  body {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  #root {
+    height: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    width: 100%;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono, .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.ds-app-shell {
+  height: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+}
+
+.ds-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.ds-safe-bottom {
+  padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+.ds-canvas {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+/* Subtle whole-app atmospheric washes (no neon card cages) */
+[data-theme="neon"] .ds-canvas {
+  background-image:
+    radial-gradient(circle at 12% 8%, rgba(0, 229, 195, 0.06), transparent 40%),
+    radial-gradient(circle at 88% 90%, rgba(56, 189, 248, 0.05), transparent 42%);
+}
+
+/* Delicate SVG hearts ambiance for Romantic Hearts theme */
+[data-theme="romantic"] .ds-canvas {
+  background-image:
+    radial-gradient(circle at 14% 10%, rgba(244, 91, 140, 0.09), transparent 44%),
+    radial-gradient(circle at 86% 88%, rgba(251, 113, 133, 0.07), transparent 44%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80' viewBox='0 0 80 80'%3E%3Cpath d='M40 53 C40 53 24 42 24 31 C24 26 28 23 32.5 23 C36 23 38.5 25 40 27.5 C41.5 25 44 23 47.5 23 C52 23 56 26 56 31 C56 42 40 53 40 53 Z' fill='rgba(244,91,140,0.032)'/%3E%3C/svg%3E");
+}
+
+[data-theme="aurora"] .ds-canvas {
+  background-image:
+    radial-gradient(circle at 18% 8%, rgba(45, 212, 191, 0.07), transparent 45%),
+    radial-gradient(circle at 85% 80%, rgba(56, 189, 248, 0.05), transparent 45%);
+}
+
+[data-theme="sunset"] .ds-canvas {
+  background-image:
+    radial-gradient(circle at 16% 12%, rgba(251, 113, 133, 0.08), transparent 44%),
+    radial-gradient(circle at 85% 82%, rgba(245, 158, 11, 0.06), transparent 45%);
+}
+
+[data-theme="royal"] .ds-canvas {
+  background-image: radial-gradient(circle at 50% 0%, rgba(234, 179, 8, 0.06), transparent 52%);
+}
+
+.ds-surface {
+  background-color: var(--bg-surface);
+}
+
+.ds-elevated {
+  background-color: var(--bg-elevated);
+}
+
+.ds-subtle {
+  background-color: var(--bg-subtle);
+}
+
+.ds-border {
+  border-color: var(--border-hairline);
+}
+
+.ds-text {
+  color: var(--text-primary);
+}
+
+.ds-text-secondary {
+  color: var(--text-secondary);
+}
+
+.ds-text-muted {
+  color: var(--text-muted);
+}
+
+.ds-accent-text {
+  color: var(--accent);
+}
+
+.ds-accent-bg {
+  background-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.ds-accent-btn {
+  background-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.ds-accent-btn:hover {
+  background-color: var(--accent-hover);
+}
+
+.ds-accent-soft {
+  background-color: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.ds-input {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-hairline);
+  color: var(--text-primary);
+}
+
+.ds-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.ds-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.ds-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+}

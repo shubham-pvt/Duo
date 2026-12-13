@@ -1,0 +1,6 @@
+{
+  "name": "DuoStudy",
+  "description": "Offline-first smart study planner, focus timer, calendar, and real-time couple accountability workspace.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,643 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCoupleCode(code) {
+      return code is string && code.size() >= 8 && code.size() <= 24 && code.matches('^COUPLE-[A-Z0-9]+$');
+    }
+
+    function isCoupleMember(code) {
+      return isSignedIn()
+        && isValidCoupleCode(code)
+        && exists(/databases/$(database)/documents/couples/$(code))
+        && (
+          get(/databases/$(database)/documents/couples/$(code)).data.partnerAId == request.auth.uid
+          || get(/databases/$(database)/documents/couples/$(code)).data.partnerBId == request.auth.uid
+        );
+    }
+
+    function areValidCoupleMembers(code, ids) {
+      return ids.size() == 1
+        || (
+          isValidCoupleCode(code)
+          && exists(/databases/$(database)/documents/couples/$(code))
+          && (
+            (
+              ids[0] == get(/databases/$(database)/documents/couples/$(code)).data.partnerAId
+              && ids[1] == get(/databases/$(database)/documents/couples/$(code)).data.partnerBId
+            )
+            || (
+              ids[1] == get(/databases/$(database)/documents/couples/$(code)).data.partnerAId
+              && ids[0] == get(/databases/$(database)/documents/couples/$(code)).data.partnerBId
+            )
+          )
+        );
+    }
+
+    function isValidMemberIds(ids) {
+      return ids is list
+        && ids.size() >= 1
+        && ids.size() <= 2
+        && ids[0] is string
+        && ids[0].size() >= 1
+        && ids[0].size() <= 128
+        && (ids.size() == 1 || (ids[1] is string && ids[1].size() >= 1 && ids[1].size() <= 128 && ids[0] != ids[1]));
+    }
+
+    function isValidSubtaskList(subtasks) {
+      return subtasks is list
+        && subtasks.size() <= 20
+        && (
+          subtasks.size() == 0
+          || (
+            subtasks[0] is map
+            && subtasks[0].keys().hasAll(['id', 'title', 'done'])
+            && subtasks[0].keys().hasOnly(['id', 'title', 'done'])
+            && subtasks[0].id is string
+            && subtasks[0].id.size() >= 1
+            && subtasks[0].id.size() <= 64
+            && subtasks[0].title is string
+            && subtasks[0].title.size() >= 1
+            && subtasks[0].title.size() <= 160
+            && subtasks[0].done is bool
+          )
+        );
+    }
+
+    // --- Static Entity Validation Helpers (Zero DB Reads) ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'coupleCode', 'dailyGoalTasks',
+          'currentStreak', 'longestStreak', 'totalFocusMinutes',
+          'totalTasksCompleted', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'photoUrl', 'bio', 'avatarDataUrl', 'bannerDataUrl',
+          'coupleCode', 'dailyGoalTasks', 'currentStreak', 'longestStreak',
+          'lastCompletedDate', 'completionDates', 'totalFocusMinutes',
+          'totalTasksCompleted', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 240))
+        && (!('avatarDataUrl' in data) || (
+          data.avatarDataUrl is string
+          && data.avatarDataUrl.size() <= 70000
+          && (data.avatarDataUrl == '' || data.avatarDataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+        ))
+        && (!('bannerDataUrl' in data) || (
+          data.bannerDataUrl is string
+          && data.bannerDataUrl.size() <= 150000
+          && (data.bannerDataUrl == '' || data.bannerDataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+        ))
+        && data.coupleCode is string && data.coupleCode.size() <= 32
+        && (data.coupleCode == '' || isValidCoupleCode(data.coupleCode))
+        && data.dailyGoalTasks is int && data.dailyGoalTasks >= 1 && data.dailyGoalTasks <= 50
+        && data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 5000
+        && data.longestStreak is int && data.longestStreak >= 0 && data.longestStreak <= 5000
+        && (!('lastCompletedDate' in data) || (data.lastCompletedDate is string && data.lastCompletedDate.size() <= 16))
+        && (!('completionDates' in data) || (
+          data.completionDates is list
+          && data.completionDates.size() <= 365
+          && (data.completionDates.size() == 0 || (data.completionDates[0] is string && data.completionDates[0].size() <= 16))
+        ))
+        && data.totalFocusMinutes is int && data.totalFocusMinutes >= 0
+        && data.totalTasksCompleted is int && data.totalTasksCompleted >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPomodoroMap(p) {
+      return p is map
+        && p.keys().hasAll(['mode', 'durationSeconds', 'remainingSeconds', 'isRunning', 'startedByUid', 'startedAtMs'])
+        && p.keys().hasOnly(['mode', 'durationSeconds', 'remainingSeconds', 'isRunning', 'startedByUid', 'startedAtMs'])
+        && p.mode in ['focus', 'shortBreak', 'longBreak']
+        && p.durationSeconds is int && p.durationSeconds >= 60 && p.durationSeconds <= 7200
+        && p.remainingSeconds is int && p.remainingSeconds >= 0 && p.remainingSeconds <= 7200
+        && p.isRunning is bool
+        && p.startedByUid is string && p.startedByUid.size() <= 128
+        && p.startedAtMs is int && p.startedAtMs >= 0;
+    }
+
+    function isValidCoupleSpace(data) {
+      return data.keys().hasAll([
+          'code', 'partnerAId', 'partnerAName', 'partnerBId', 'partnerBName',
+          'coupleStreak', 'longestCoupleStreak', 'combinedWeeklyGoalTasks',
+          'combinedWeeklyGoalMinutes', 'sharedPomodoro', 'unlockedMilestones',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'partnerAId', 'partnerAName', 'partnerBId', 'partnerBName',
+          'coupleStreak', 'longestCoupleStreak', 'combinedWeeklyGoalTasks',
+          'combinedWeeklyGoalMinutes', 'sharedPomodoro', 'unlockedMilestones',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidCoupleCode(data.code)
+        && isValidId(data.partnerAId)
+        && data.partnerAName is string && data.partnerAName.size() >= 1 && data.partnerAName.size() <= 80
+        && data.partnerBId is string && data.partnerBId.size() <= 128
+        && (data.partnerBId == '' || isValidId(data.partnerBId))
+        && data.partnerBName is string && data.partnerBName.size() <= 80
+        && data.coupleStreak is int && data.coupleStreak >= 0 && data.coupleStreak <= 5000
+        && data.longestCoupleStreak is int && data.longestCoupleStreak >= 0 && data.longestCoupleStreak <= 5000
+        && data.combinedWeeklyGoalTasks is int && data.combinedWeeklyGoalTasks >= 1 && data.combinedWeeklyGoalTasks <= 500
+        && data.combinedWeeklyGoalMinutes is int && data.combinedWeeklyGoalMinutes >= 10 && data.combinedWeeklyGoalMinutes <= 10000
+        && isValidPomodoroMap(data.sharedPomodoro)
+        && data.unlockedMilestones is list && data.unlockedMilestones.size() <= 20
+        && (data.unlockedMilestones.size() == 0 || (data.unlockedMilestones[0] is string && data.unlockedMilestones[0].size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTaskItem(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'assignedByUid', 'assignedByName', 'coupleCode',
+          'memberIds', 'title', 'column', 'dateStr', 'subject', 'priority',
+          'alarmTime', 'timerMinutes', 'repeatRule', 'visibility', 'completed',
+          'subtasks', 'completedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'assignedByUid', 'assignedByName', 'coupleCode',
+          'memberIds', 'title', 'column', 'dateStr', 'subject', 'priority',
+          'alarmTime', 'timerMinutes', 'repeatRule', 'visibility', 'completed',
+          'subtasks', 'completedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && isValidId(data.assignedByUid)
+        && data.assignedByName is string && data.assignedByName.size() <= 80
+        && data.coupleCode is string && data.coupleCode.size() <= 32
+        && (data.coupleCode == '' || isValidCoupleCode(data.coupleCode))
+        && isValidMemberIds(data.memberIds)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.column in ['today', 'tomorrow', 'backlog']
+        && data.dateStr is string && data.dateStr.size() <= 16
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 40
+        && data.priority in ['high', 'medium', 'low']
+        && data.alarmTime is string && data.alarmTime.size() <= 10
+        && data.timerMinutes is int && data.timerMinutes >= 0 && data.timerMinutes <= 600
+        && data.repeatRule in ['none', 'daily', 'weekly']
+        && data.visibility in ['shared', 'private']
+        && (data.visibility == 'shared' || (data.memberIds.size() == 1 && data.memberIds[0] == data.ownerId))
+        && data.completed is bool
+        && isValidSubtaskList(data.subtasks)
+        && data.completedAtMs is int && data.completedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCalendarEvent(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'coupleCode', 'memberIds', 'title',
+          'dateStr', 'alarmTime', 'eventType', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'coupleCode', 'memberIds', 'title',
+          'dateStr', 'alarmTime', 'eventType', 'visibility', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.coupleCode is string && data.coupleCode.size() <= 32
+        && (data.coupleCode == '' || isValidCoupleCode(data.coupleCode))
+        && isValidMemberIds(data.memberIds)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.dateStr is string && data.dateStr.size() == 10
+        && data.alarmTime is string && data.alarmTime.size() <= 10
+        && data.eventType in ['exam', 'paper', 'deadline', 'study']
+        && data.visibility in ['shared', 'private']
+        && (data.visibility == 'shared' || (data.memberIds.size() == 1 && data.memberIds[0] == data.ownerId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityLogItem(data) {
+      return data.keys().hasAll([
+          'id', 'actorId', 'actorName', 'coupleCode', 'memberIds',
+          'message', 'eventType', 'createdAtMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'actorId', 'actorName', 'coupleCode', 'memberIds',
+          'message', 'eventType', 'createdAtMs', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.actorId)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80
+        && data.coupleCode is string && data.coupleCode.size() <= 32
+        && (data.coupleCode == '' || isValidCoupleCode(data.coupleCode))
+        && isValidMemberIds(data.memberIds)
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
+        && data.eventType in ['completed', 'alarm', 'rollover', 'assigned', 'ping', 'milestone', 'pomodoro', 'message']
+        && data.createdAtMs is int && data.createdAtMs >= 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStudySession(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'coupleCode', 'memberIds', 'mode',
+          'subject', 'durationMinutes', 'dateStr', 'createdAtMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'coupleCode', 'memberIds', 'mode',
+          'subject', 'durationMinutes', 'dateStr', 'createdAtMs', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.coupleCode is string && data.coupleCode.size() <= 32
+        && (data.coupleCode == '' || isValidCoupleCode(data.coupleCode))
+        && isValidMemberIds(data.memberIds)
+        && data.mode in ['pomodoro', 'stopwatch', 'duo']
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 40
+        && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 1440
+        && data.dateStr is string && data.dateStr.size() == 10
+        && data.createdAtMs is int && data.createdAtMs >= 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMotivationPing(data) {
+      return data.keys().hasAll([
+          'id', 'fromUid', 'fromName', 'toUid', 'coupleCode',
+          'memberIds', 'message', 'read', 'createdAtMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'fromUid', 'fromName', 'toUid', 'coupleCode',
+          'memberIds', 'message', 'read', 'createdAtMs', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.fromUid)
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 80
+        && isValidId(data.toUid)
+        && isValidCoupleCode(data.coupleCode)
+        && isValidMemberIds(data.memberIds)
+        && data.memberIds.size() == 2
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 200
+        && data.read is bool
+        && data.createdAtMs is int && data.createdAtMs >= 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPartnerMessage(data) {
+      return data.keys().hasAll([
+          'id', 'fromUid', 'fromName', 'toUid', 'coupleCode',
+          'memberIds', 'kind', 'text', 'imageDataUrl', 'listSummary',
+          'read', 'createdAtMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'fromUid', 'fromName', 'toUid', 'coupleCode',
+          'memberIds', 'kind', 'text', 'imageDataUrl', 'listSummary',
+          'read', 'createdAtMs', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.fromUid)
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 80
+        && isValidId(data.toUid)
+        && isValidCoupleCode(data.coupleCode)
+        && isValidMemberIds(data.memberIds)
+        && data.memberIds.size() == 2
+        && data.kind in ['text', 'photo', 'task-list']
+        && data.text is string && data.text.size() <= 1000
+        && data.imageDataUrl is string && data.imageDataUrl.size() <= 250000
+        && (data.imageDataUrl == '' || data.imageDataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+        && data.listSummary is string && data.listSummary.size() <= 2500
+        && (data.text.size() > 0 || data.imageDataUrl.size() > 0 || data.listSummary.size() > 0)
+        && data.read is bool
+        && data.createdAtMs is int && data.createdAtMs >= 0
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        request.auth.uid == userId
+        || (resource != null && existing().coupleCode != '' && isCoupleMember(existing().coupleCode))
+      );
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoUrl', 'bio', 'avatarDataUrl', 'bannerDataUrl',
+          'coupleCode', 'dailyGoalTasks', 'currentStreak', 'longestStreak',
+          'lastCompletedDate', 'completionDates', 'totalFocusMinutes',
+          'totalTasksCompleted', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      match /private/info {
+        allow get: if isOwner(userId) && isValidId(userId);
+        allow list: if false;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    match /couples/{coupleCode} {
+      allow get: if isSignedIn() && isValidCoupleCode(coupleCode) && (
+        resource == null
+        || existing().partnerAId == request.auth.uid
+        || existing().partnerBId == request.auth.uid
+        || existing().partnerBId == ''
+      );
+      allow list: if isSignedIn() && (
+        resource.data.partnerAId == request.auth.uid
+        || resource.data.partnerBId == request.auth.uid
+      );
+
+      allow create: if isSignedIn()
+        && isValidCoupleCode(coupleCode)
+        && isValidCoupleSpace(incoming())
+        && incoming().code == coupleCode
+        && incoming().partnerAId == request.auth.uid
+        && incoming().partnerBId == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidCoupleCode(coupleCode)
+        && isValidCoupleSpace(incoming())
+        && incoming().code == existing().code
+        && incoming().partnerAId == existing().partnerAId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            existing().partnerBId == ''
+            && incoming().partnerBId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['partnerBId', 'partnerBName', 'updatedAt'])
+          )
+          ||
+          (
+            (existing().partnerAId == request.auth.uid || existing().partnerBId == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['sharedPomodoro', 'updatedAt'])
+          )
+          ||
+          (
+            (existing().partnerAId == request.auth.uid || existing().partnerBId == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'coupleStreak', 'longestCoupleStreak', 'combinedWeeklyGoalTasks',
+              'combinedWeeklyGoalMinutes', 'unlockedMilestones', 'updatedAt'
+            ])
+          )
+          ||
+          (
+            existing().partnerBId == request.auth.uid
+            && incoming().partnerBId == ''
+            && incoming().partnerBName == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly(['partnerBId', 'partnerBName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidCoupleCode(coupleCode)
+        && existing().partnerAId == request.auth.uid;
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isSignedIn() && isValidId(taskId) && (
+        existing().ownerId == request.auth.uid
+        || (existing().visibility == 'shared' && request.auth.uid in existing().memberIds)
+      );
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+
+      allow create: if isSignedIn()
+        && isValidId(taskId)
+        && isValidTaskItem(incoming())
+        && incoming().id == taskId
+        && incoming().assignedByUid == request.auth.uid
+        && request.auth.uid in incoming().memberIds
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().ownerId == request.auth.uid
+          || (incoming().coupleCode != '' && isCoupleMember(incoming().coupleCode))
+        )
+        && areValidCoupleMembers(incoming().coupleCode, incoming().memberIds);
+
+      allow update: if isSignedIn()
+        && isValidId(taskId)
+        && isValidTaskItem(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().assignedByUid == existing().assignedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && areValidCoupleMembers(incoming().coupleCode, incoming().memberIds)
+        && (
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'column', 'dateStr', 'subject', 'priority', 'alarmTime',
+              'timerMinutes', 'repeatRule', 'visibility', 'coupleCode', 'memberIds',
+              'completed', 'subtasks', 'completedAtMs', 'updatedAt'
+            ])
+          )
+          ||
+          (
+            existing().assignedByUid == request.auth.uid
+            && existing().coupleCode != ''
+            && isCoupleMember(existing().coupleCode)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'column', 'dateStr', 'subject', 'priority', 'alarmTime',
+              'timerMinutes', 'repeatRule', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(taskId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /calendarEvents/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && (
+        existing().ownerId == request.auth.uid
+        || (existing().visibility == 'shared' && request.auth.uid in existing().memberIds)
+      );
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+
+      allow create: if isSignedIn()
+        && isValidId(eventId)
+        && isValidCalendarEvent(incoming())
+        && incoming().id == eventId
+        && incoming().ownerId == request.auth.uid
+        && request.auth.uid in incoming().memberIds
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && areValidCoupleMembers(incoming().coupleCode, incoming().memberIds);
+
+      allow update: if isSignedIn()
+        && isValidId(eventId)
+        && isValidCalendarEvent(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().ownerId == request.auth.uid
+        && areValidCoupleMembers(incoming().coupleCode, incoming().memberIds)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'dateStr', 'alarmTime', 'eventType', 'visibility',
+          'coupleCode', 'memberIds', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn() && isValidId(eventId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /activities/{activityId} {
+      allow get: if isSignedIn() && isValidId(activityId) && request.auth.uid in existing().memberIds;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+
+      allow create: if isSignedIn()
+        && isValidId(activityId)
+        && isValidActivityLogItem(incoming())
+        && incoming().id == activityId
+        && incoming().actorId == request.auth.uid
+        && request.auth.uid in incoming().memberIds
+        && incoming().createdAt == request.time
+        && (incoming().coupleCode == '' || isCoupleMember(incoming().coupleCode))
+        && areValidCoupleMembers(incoming().coupleCode, incoming().memberIds);
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(activityId) && existing().actorId == request.auth.uid;
+    }
+
+    match /studySessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && request.auth.uid in existing().memberIds;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+
+      allow create: if isSignedIn()
+        && isValidId(sessionId)
+        && isValidStudySession(incoming())
+        && incoming().id == sessionId
+        && incoming().ownerId == request.auth.uid
+        && request.auth.uid in incoming().memberIds
+        && incoming().createdAt == request.time
+        && areValidCoupleMembers(incoming().coupleCode, incoming().memberIds);
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(sessionId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /pings/{pingId} {
+      allow get: if isSignedIn() && isValidId(pingId) && request.auth.uid in existing().memberIds;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+
+      allow create: if isSignedIn()
+        && isValidId(pingId)
+        && isValidMotivationPing(incoming())
+        && incoming().id == pingId
+        && incoming().fromUid == request.auth.uid
+        && request.auth.uid in incoming().memberIds
+        && incoming().read == false
+        && incoming().createdAt == request.time
+        && isCoupleMember(incoming().coupleCode)
+        && areValidCoupleMembers(incoming().coupleCode, incoming().memberIds);
+
+      allow update: if isSignedIn()
+        && isValidId(pingId)
+        && isValidMotivationPing(incoming())
+        && incoming().id == existing().id
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().coupleCode == existing().coupleCode
+        && incoming().createdAt == existing().createdAt
+        && existing().toUid == request.auth.uid
+        && incoming().read == true
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+      allow delete: if isSignedIn() && isValidId(pingId) && (
+        existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid
+      );
+    }
+
+    match /partnerMessages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && request.auth.uid in existing().memberIds;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+
+      allow create: if isSignedIn()
+        && isValidId(messageId)
+        && isValidPartnerMessage(incoming())
+        && incoming().id == messageId
+        && incoming().fromUid == request.auth.uid
+        && request.auth.uid in incoming().memberIds
+        && incoming().read == false
+        && incoming().createdAt == request.time
+        && isCoupleMember(incoming().coupleCode)
+        && areValidCoupleMembers(incoming().coupleCode, incoming().memberIds);
+
+      allow update: if isSignedIn()
+        && isValidId(messageId)
+        && isValidPartnerMessage(incoming())
+        && incoming().id == existing().id
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().coupleCode == existing().coupleCode
+        && incoming().createdAt == existing().createdAt
+        && existing().toUid == request.auth.uid
+        && incoming().read == true
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+      allow delete: if isSignedIn() && isValidId(messageId) && (
+        existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid
+      );
+    }
+  }
+}
