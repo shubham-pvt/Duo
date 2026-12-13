@@ -224,3 +224,137 @@ test('generateBondCode, checkUnlockedMilestones, midnight helpers, and hours clo
   });
   assert.equal(milestones.newlyUnlocked.length, 5);
 });
+
+import {
+  computeCallRemainingSeconds,
+  enqueueOpInList,
+  formatGoogleAuthError,
+  isPartnerCurrentlyOnline,
+  mergeTasksWithPendingQueue,
+  removeOpFromList,
+  type PendingSyncOp,
+} from './offlineSyncQueue';
+import type { UserProfile } from '../types/study';
+
+test('offline sync queue compacts duplicate entity operations, preserves isNew flag, and merges with cloud tasks', () => {
+  const baseTask = makeTask({
+    id: 't_offline_1',
+    title: 'Draft Physics Notes',
+    completed: false,
+    updatedAtMs: 1000,
+    createdAtMs: 1000,
+  });
+
+  let queue: PendingSyncOp[] = [];
+  queue = enqueueOpInList(queue, {
+    kind: 'upsertTask',
+    key: 'task:t_offline_1',
+    entityId: 't_offline_1',
+    updatedAtMs: 1000,
+    payload: baseTask,
+    isNew: true,
+  });
+
+  // Subsequent offline edit to same task should compact into 1 entry while preserving isNew
+  const editedTask = { ...baseTask, completed: true, title: 'Finished Physics Notes', updatedAtMs: 2500 };
+  queue = enqueueOpInList(queue, {
+    kind: 'upsertTask',
+    key: 'task:t_offline_1',
+    entityId: 't_offline_1',
+    updatedAtMs: 2500,
+    payload: editedTask,
+  });
+
+  // Stale update should not overwrite newer queued mutation
+  queue = enqueueOpInList(queue, {
+    kind: 'upsertTask',
+    key: 'task:t_offline_1',
+    entityId: 't_offline_1',
+    updatedAtMs: 1500,
+    payload: { ...baseTask, title: 'Stale', updatedAtMs: 1500 },
+  });
+
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].kind, 'upsertTask');
+  if (queue[0].kind === 'upsertTask') {
+    assert.equal(queue[0].isNew, true);
+    assert.equal(queue[0].payload.title, 'Finished Physics Notes');
+  }
+
+  // Cloud snapshot still has older partner task + stale version of t_offline_1 -> offline mutation wins
+  const partnerTask = makeTask({
+    id: 't_partner_1',
+    ownerId: 'partner_uid',
+    title: 'Partner Revision',
+    updatedAtMs: 2000,
+    createdAtMs: 2000,
+  });
+  const staleCloudTask = { ...baseTask, title: 'Old Cloud Copy', updatedAtMs: 900 };
+  const merged = mergeTasksWithPendingQueue([staleCloudTask, partnerTask], [], queue);
+  assert.equal(merged.length, 2);
+  assert.equal(merged.find((t) => t.id === 't_offline_1')?.title, 'Finished Physics Notes');
+  assert.equal(merged.find((t) => t.id === 't_partner_1')?.title, 'Partner Revision');
+
+  // Offline delete removes task even if stale cloud snapshot still has it
+  const withDelete = enqueueOpInList(queue, {
+    kind: 'deleteTask',
+    key: 'task:t_offline_1',
+    entityId: 't_offline_1',
+    updatedAtMs: 3000,
+  });
+  const mergedAfterDelete = mergeTasksWithPendingQueue([staleCloudTask, partnerTask], [], withDelete);
+  assert.deepEqual(
+    mergedAfterDelete.map((t) => t.id),
+    ['t_partner_1']
+  );
+
+  assert.equal(removeOpFromList(withDelete, 'task:t_offline_1').length, 0);
+});
+
+test('isPartnerCurrentlyOnline enforces isOnline flag and 120s heartbeat TTL', () => {
+  const now = 1_700_000_000_000;
+  const partnerBase: UserProfile = {
+    uid: 'p1',
+    displayName: 'Meera',
+    bio: '',
+    coupleCode: 'COUPLE-1234',
+    dailyGoalTasks: 5,
+    currentStreak: 2,
+    longestStreak: 4,
+    completionDates: [],
+    totalFocusMinutes: 120,
+    totalTasksCompleted: 10,
+    isOnline: true,
+    lastSeenMs: now - 30_000,
+  };
+
+  assert.equal(isPartnerCurrentlyOnline(partnerBase, now), true);
+  assert.equal(isPartnerCurrentlyOnline({ ...partnerBase, isOnline: false }, now), false);
+  assert.equal(isPartnerCurrentlyOnline({ ...partnerBase, lastSeenMs: now - 130_000 }, now), false);
+  assert.equal(isPartnerCurrentlyOnline(null, now), false);
+});
+
+test('computeCallRemainingSeconds and formatGoogleAuthError return accurate values', () => {
+  const now = 1_700_000_000_000;
+  assert.equal(
+    computeCallRemainingSeconds({ status: 'ringing', durationSeconds: 900, endsAtMs: 0 }, now),
+    900
+  );
+  assert.equal(
+    computeCallRemainingSeconds({ status: 'active', durationSeconds: 900, endsAtMs: now + 45_200 }, now),
+    46
+  );
+  assert.equal(
+    computeCallRemainingSeconds({ status: 'ended', durationSeconds: 900, endsAtMs: now + 45_200 }, now),
+    0
+  );
+
+  const authMsg = formatGoogleAuthError(
+    new Error('Firebase: Error (auth/unauthorized-domain).'),
+    'duostudy.github.io'
+  );
+  assert.match(authMsg, /duostudy\.github\.io/);
+  assert.match(authMsg, /green-climate-b4cnq/);
+  assert.match(authMsg, /Authorized domains/);
+});
+

@@ -7,6 +7,7 @@ import {
   HeartHandshake,
   LayoutGrid,
   Menu,
+  RefreshCw,
   Timer,
   WifiOff,
 } from 'lucide-react';
@@ -52,6 +53,9 @@ interface AppShellProps {
   couple: CoupleSpace | null;
   isGoogleSignedIn: boolean;
   isOnline: boolean;
+  pendingSyncCount: number;
+  syncingNow: boolean;
+  onSyncNow: () => void;
   onSignInGoogle: () => void;
   onSignOut: () => void;
   authError: string;
@@ -134,6 +138,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   couple,
   isGoogleSignedIn,
   isOnline,
+  pendingSyncCount,
+  syncingNow,
+  onSyncNow,
   onSignInGoogle,
   onSignOut,
   authError,
@@ -210,6 +217,20 @@ export const AppShell: React.FC<AppShellProps> = ({
               <WifiOff className="w-3 h-3" />
               Offline
             </span>
+          )}
+
+          {isGoogleSignedIn && isOnline && (pendingSyncCount > 0 || syncingNow) && (
+            <button
+              type="button"
+              onClick={onSyncNow}
+              disabled={syncingNow}
+              data-testid="topbar-sync-now-btn"
+              title="Push pending local changes & pull partner updates"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border ds-border ds-elevated text-[11px] font-semibold ds-accent-text hover:opacity-90 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${syncingNow ? 'animate-spin' : ''}`} />
+              <span>{syncingNow ? 'Syncing' : `Sync Now (${pendingSyncCount})`}</span>
+            </button>
           )}
 
           <span className="hidden md:inline-flex items-center gap-1.5 px-2 text-xs font-mono tabular-nums ds-text-muted whitespace-nowrap">
@@ -339,6 +360,10 @@ export const AppShell: React.FC<AppShellProps> = ({
         dataSaver={dataSaver}
         onToggleDataSaver={onToggleDataSaver}
         isGoogleSignedIn={isGoogleSignedIn}
+        isOnline={isOnline}
+        pendingSyncCount={pendingSyncCount}
+        syncingNow={syncingNow}
+        onSyncNow={onSyncNow}
         coupleCode={couple?.code}
         onSignInGoogle={onSignInGoogle}
         onSignOut={onSignOut}

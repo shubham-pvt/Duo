@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
+import { Phone, PhoneIncoming, PhoneOff } from 'lucide-react';
+import { auth, googleProvider } from './firebase';
 import { AlarmBanner } from './components/AlarmBanner';
 import { AnalyticsView } from './components/AnalyticsView';
 import { AppShell } from './components/AppShell';
@@ -19,9 +19,12 @@ import {
   ensureUserProfileInFirestore,
   joinCoupleBond,
   markPingReadInFirestore,
+  pullLatestFromServer,
   subscribeCoupleWorkspace,
+  subscribePartnerProfile,
   updateCoupleStatsInFirestore,
   updateDuoPomodoroInFirestore,
+  updateUserPresenceInFirestore,
   updateUserProfileStats,
   upsertCalendarEventInFirestore,
   upsertTaskInFirestore,
@@ -44,9 +47,23 @@ import type {
   TaskColumn,
   TaskItem,
   TaskPriority,
+  TimedCallSession,
   UserProfile,
   VisibilityMode,
 } from './types/study';
+import {
+  enqueueOpInList,
+  formatGoogleAuthError,
+  isPartnerCurrentlyOnline,
+  loadPendingSyncQueue,
+  loadSyncMirrorSnapshot,
+  mergeEventsWithPendingQueue,
+  mergeTasksWithPendingQueue,
+  removeOpFromList,
+  savePendingSyncQueue,
+  saveSyncMirrorSnapshot,
+  type PendingSyncOp,
+} from './utils/offlineSyncQueue';
 import { playTone } from './utils/sound';
 import {
   LOCAL_UID,
@@ -65,6 +82,16 @@ import {
   performMidnightRollover,
   toDateStr,
 } from './utils/studyLogic';
+import {
+  RTC_ICE_SERVERS,
+  addIceCandidateInFirestore,
+  answerTimedCallInFirestore,
+  computeCallRemainingSeconds,
+  endOrDeclineTimedCallInFirestore,
+  startTimedCallInFirestore,
+  subscribeCallCandidates,
+  subscribeCoupleCallSession,
+} from './utils/webrtcCall';
 
 const DEMO_PARTNER_UID = 'demo_partner_ananya';
 
@@ -102,6 +129,21 @@ export default function App() {
   const [fsSessions, setFsSessions] = useState<StudySession[]>([]);
   const [fsPings, setFsPings] = useState<MotivationPing[]>([]);
 
+  // Offline-First Sync Queue & Cloud Mirror State
+  const [pendingQueue, setPendingQueue] = useState<PendingSyncOp[]>([]);
+  const [queueHydrated, setQueueHydrated] = useState(false);
+  const [cloudMirrorTasks, setCloudMirrorTasks] = useState<TaskItem[]>([]);
+  const [cloudMirrorEvents, setCloudMirrorEvents] = useState<CalendarEvent[]>([]);
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [presenceNowMs, setPresenceNowMs] = useState(() => Date.now());
+
+  // WebRTC Timed Partner Call State
+  const [callSession, setCallSession] = useState<TimedCallSession | null>(null);
+  const [callRemainingSeconds, setCallRemainingSeconds] = useState(0);
+  const [callBusy, setCallBusy] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [callError, setCallError] = useState('');
+
   // Task Modal & Alarm State
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
@@ -112,12 +154,38 @@ export default function App() {
   const [celebrationMilestones, setCelebrationMilestones] = useState<MilestoneDefinition[]>([]);
   const firedAlarmsRef = useRef<Set<string>>(new Set());
   const snoozeTimeoutsRef = useRef<number[]>([]);
-  const loadedPartnerUidRef = useRef<string>('');
+  const pendingQueueRef = useRef<PendingSyncOp[]>([]);
+  const syncingRef = useRef(false);
+
+  // WebRTC Refs
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bufferedIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const handledAnswerCallIdRef = useRef<string>('');
+  const notifiedRingCallIdRef = useRef<string>('');
+
+  useEffect(() => {
+    pendingQueueRef.current = pendingQueue;
+  }, [pendingQueue]);
 
   // Persist localState
   useEffect(() => {
     saveWorkspaceState(localState);
   }, [localState]);
+
+  // Load persisted pending sync queue from IndexedDB / localStorage
+  useEffect(() => {
+    loadPendingSyncQueue().then((ops) => {
+      setPendingQueue(ops);
+      setQueueHydrated(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!queueHydrated) return;
+    savePendingSyncQueue(pendingQueue).catch(() => undefined);
+  }, [pendingQueue, queueHydrated]);
 
   // Apply Whole-App Theme CSS attribute + dark class
   useEffect(() => {
@@ -131,15 +199,22 @@ export default function App() {
     }
   }, [localState.theme]);
 
-  // Online / Offline listeners
+  // Online / Offline listeners + presence clock
   useEffect(() => {
-    const handleOn = () => setIsOnline(true);
-    const handleOff = () => setIsOnline(false);
+    const handleOn = () => {
+      setIsOnline(true);
+      setPresenceNowMs(Date.now());
+    };
+    const handleOff = () => {
+      setIsOnline(false);
+    };
     window.addEventListener('online', handleOn);
     window.addEventListener('offline', handleOff);
+    const presenceTick = window.setInterval(() => setPresenceNowMs(Date.now()), 20000);
     return () => {
       window.removeEventListener('online', handleOn);
       window.removeEventListener('offline', handleOff);
+      window.clearInterval(presenceTick);
     };
   }, []);
 
@@ -165,19 +240,27 @@ export default function App() {
               bio: prof.bio ?? prev.profile.bio,
               avatarDataUrl: prof.avatarDataUrl || prof.photoUrl || prev.profile.avatarDataUrl,
               bannerDataUrl: prof.bannerDataUrl ?? prev.profile.bannerDataUrl,
+              bannerPreset: prof.bannerPreset || prev.profile.bannerPreset || 'nebula',
             },
           }));
+          const mirror = await loadSyncMirrorSnapshot(prof.uid);
+          if (mirror) {
+            setCloudMirrorTasks(mirror.tasks);
+            setCloudMirrorEvents(mirror.events);
+          }
           setAuthError('');
         } catch (err) {
-          setAuthError(err instanceof Error ? err.message : 'Failed to initialize profile.');
+          setAuthError(formatGoogleAuthError(err));
         }
       } else {
         setUserProfile(null);
         setPartnerProfile(null);
-        loadedPartnerUidRef.current = '';
         setCouple(null);
         setFsTasks([]);
         setFsTasksLoaded(false);
+        setCloudMirrorTasks([]);
+        setCloudMirrorEvents([]);
+        setCallSession(null);
       }
     });
     return () => unsub();
@@ -197,8 +280,12 @@ export default function App() {
         onTasks: (items) => {
           setFsTasks(items);
           setFsTasksLoaded(true);
+          setCloudMirrorTasks(items);
         },
-        onEvents: setFsEvents,
+        onEvents: (evts) => {
+          setFsEvents(evts);
+          setCloudMirrorEvents(evts);
+        },
         onActivities: setFsActivities,
         onSessions: setFsSessions,
         onPings: setFsPings,
@@ -206,50 +293,72 @@ export default function App() {
       },
       localState.dataSaver
     );
-  }, [authReady, firebaseUser, userProfile, localState.dataSaver]);
+  }, [authReady, firebaseUser, userProfile?.uid, userProfile?.coupleCode, localState.dataSaver]);
 
-  // Fetch partner profile (cached by uid when dataSaver is on)
+  // Persist cloud mirror snapshot locally whenever cloud tasks/events update while signed in
+  useEffect(() => {
+    if (!firebaseUser || !userProfile || !fsTasksLoaded) return;
+    saveSyncMirrorSnapshot({
+      uid: userProfile.uid,
+      tasks: fsTasks,
+      events: fsEvents,
+      activities: fsActivities,
+      sessions: fsSessions,
+      lastSyncedAtMs: Date.now(),
+    }).catch(() => undefined);
+  }, [firebaseUser, userProfile, fsTasksLoaded, fsTasks, fsEvents, fsActivities, fsSessions]);
+
+  // Real-Time Own Presence Writer (Online/Offline + Heartbeat)
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !userProfile) return;
+    const uid = userProfile.uid;
+    const pushPresence = (online: boolean) => {
+      updateUserPresenceInFirestore(uid, online).catch(() => undefined);
+    };
+    pushPresence(isOnline);
+
+    const heartbeatId = window.setInterval(() => {
+      if (navigator.onLine && document.visibilityState === 'visible') {
+        pushPresence(true);
+      }
+    }, 45000);
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        pushPresence(true);
+      }
+    };
+    const onPageHide = () => {
+      pushPresence(false);
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.clearInterval(heartbeatId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [authReady, firebaseUser, userProfile?.uid, isOnline]);
+
+  // Real-Time Partner Profile & Presence Listener (onSnapshot on users/{partnerUid})
   useEffect(() => {
     if (!firebaseUser || !couple) {
       setPartnerProfile(null);
-      loadedPartnerUidRef.current = '';
       return;
     }
     const partnerUid =
       couple.partnerAId === firebaseUser.uid ? couple.partnerBId : couple.partnerAId;
     if (!partnerUid) {
       setPartnerProfile(null);
-      loadedPartnerUidRef.current = '';
-      return;
-    }
-    if (localState.dataSaver && loadedPartnerUidRef.current === partnerUid && partnerProfile) {
       return;
     }
 
-    getDoc(doc(db, 'users', partnerUid))
-      .then((snap) => {
-        if (!snap.exists()) return;
-        const d = snap.data();
-        loadedPartnerUidRef.current = partnerUid;
-        setPartnerProfile({
-          uid: String(d.uid),
-          displayName: String(d.displayName || 'Partner'),
-          photoUrl: typeof d.photoUrl === 'string' ? d.photoUrl : undefined,
-          bio: typeof d.bio === 'string' ? d.bio : '',
-          avatarDataUrl: typeof d.avatarDataUrl === 'string' ? d.avatarDataUrl : '',
-          bannerDataUrl: typeof d.bannerDataUrl === 'string' ? d.bannerDataUrl : '',
-          coupleCode: String(d.coupleCode || couple.code),
-          dailyGoalTasks: Number(d.dailyGoalTasks || 5),
-          currentStreak: Number(d.currentStreak || 0),
-          longestStreak: Number(d.longestStreak || 0),
-          lastCompletedDate: typeof d.lastCompletedDate === 'string' ? d.lastCompletedDate : undefined,
-          completionDates: Array.isArray(d.completionDates) ? d.completionDates : [],
-          totalFocusMinutes: Number(d.totalFocusMinutes || 0),
-          totalTasksCompleted: Number(d.totalTasksCompleted || 0),
-        });
-      })
-      .catch((err) => handleFirestoreError(err, OperationType.GET, `users/${partnerUid}`));
-  }, [firebaseUser, couple, localState.dataSaver, partnerProfile]);
+    return subscribePartnerProfile(partnerUid, couple.code, (prof) => {
+      setPartnerProfile(prof);
+      setPresenceNowMs(Date.now());
+    });
+  }, [firebaseUser, couple]);
 
   const isSignedIn = Boolean(firebaseUser && userProfile);
   const currentUserId = isSignedIn && userProfile ? userProfile.uid : LOCAL_UID;
@@ -260,6 +369,7 @@ export default function App() {
         bio: userProfile.bio ?? localState.profile.bio,
         avatarDataUrl: userProfile.avatarDataUrl || userProfile.photoUrl || localState.profile.avatarDataUrl,
         bannerDataUrl: userProfile.bannerDataUrl ?? localState.profile.bannerDataUrl,
+        bannerPreset: userProfile.bannerPreset || localState.profile.bannerPreset || 'nebula',
       };
     }
     return localState.profile;
@@ -276,6 +386,8 @@ export default function App() {
       uid: DEMO_PARTNER_UID,
       displayName: 'Ananya (Preview)',
       bio: 'Preparing Physics & Calculus · 4h daily sprint',
+      isOnline: isOnline,
+      lastSeenMs: Date.now(),
       coupleCode: 'COUPLE-DEMO',
       dailyGoalTasks: 5,
       currentStreak: 4,
@@ -285,10 +397,14 @@ export default function App() {
       totalFocusMinutes: 185,
       totalTasksCompleted: 14,
     };
-  }, [isSignedIn, localState.demoPartnerEnabled]);
+  }, [isSignedIn, localState.demoPartnerEnabled, isOnline]);
 
   const effectivePartnerProfile = isSignedIn ? partnerProfile : demoPartnerProfile;
   const effectivePartnerUid = effectivePartnerProfile?.uid;
+  const isPartnerOnline = isSignedIn
+    ? isPartnerCurrentlyOnline(partnerProfile, presenceNowMs)
+    : Boolean(localState.demoPartnerEnabled && isOnline);
+  const bothUsersOnline = isOnline && isPartnerOnline;
 
   const demoPartnerTasks: TaskItem[] = useMemo(() => {
     if (isSignedIn || !localState.demoPartnerEnabled) return [];
@@ -413,12 +529,25 @@ export default function App() {
     ];
   }, [isSignedIn, localState.demoPartnerEnabled]);
 
-  const allTasks = isSignedIn ? fsTasks : [...localState.tasks, ...demoPartnerTasks];
+  const allTasks = useMemo(() => {
+    if (isSignedIn) {
+      return mergeTasksWithPendingQueue(fsTasks, cloudMirrorTasks, pendingQueue);
+    }
+    return [...localState.tasks, ...demoPartnerTasks];
+  }, [isSignedIn, fsTasks, cloudMirrorTasks, pendingQueue, localState.tasks, demoPartnerTasks]);
+
   const ownTasks = useMemo(
     () => allTasks.filter((t) => t.ownerId === currentUserId),
     [allTasks, currentUserId]
   );
-  const events = isSignedIn ? fsEvents : [...localState.calendarEvents, ...demoPartnerEvents];
+
+  const events = useMemo(() => {
+    if (isSignedIn) {
+      return mergeEventsWithPendingQueue(fsEvents, cloudMirrorEvents, pendingQueue);
+    }
+    return [...localState.calendarEvents, ...demoPartnerEvents];
+  }, [isSignedIn, fsEvents, cloudMirrorEvents, pendingQueue, localState.calendarEvents, demoPartnerEvents]);
+
   const activities = isSignedIn
     ? fsActivities
     : [...localState.activities, ...demoPartnerActivities].sort((a, b) => b.createdAtMs - a.createdAtMs);
@@ -480,6 +609,90 @@ export default function App() {
 
   const unlockedMilestones = isSignedIn && couple ? couple.unlockedMilestones : localState.unlockedMilestones;
 
+  // Offline Sync Flush & Pull Reconciliation Engine
+  const executePendingOp = useCallback(
+    async (op: PendingSyncOp): Promise<void> => {
+      if (op.kind === 'upsertTask') {
+        await upsertTaskInFirestore(op.payload, currentCoupleCode, effectivePartnerUid, Boolean(op.isNew));
+      } else if (op.kind === 'deleteTask') {
+        await deleteTaskInFirestore(op.entityId);
+      } else if (op.kind === 'upsertEvent') {
+        await upsertCalendarEventInFirestore(op.payload, currentCoupleCode, effectivePartnerUid);
+      } else if (op.kind === 'deleteEvent') {
+        await deleteCalendarEventInFirestore(op.entityId);
+      } else if (op.kind === 'createSession') {
+        await createStudySessionInFirestore(op.payload, currentCoupleCode, effectivePartnerUid);
+      } else if (op.kind === 'createActivity') {
+        await createActivityInFirestore(op.payload, currentCoupleCode, effectivePartnerUid);
+      } else if (op.kind === 'updateProfile') {
+        await updateUserProfileStats(op.payload);
+      } else if (op.kind === 'markPingRead') {
+        await markPingReadInFirestore(op.entityId);
+      }
+    },
+    [currentCoupleCode, effectivePartnerUid]
+  );
+
+  const enqueueAndSyncOp = useCallback(
+    (op: PendingSyncOp) => {
+      setPendingQueue((prev) => enqueueOpInList(prev, op));
+      if (!isSignedIn || !isOnline) return;
+      executePendingOp(op)
+        .then(() => {
+          setPendingQueue((prev) => removeOpFromList(prev, op.key));
+        })
+        .catch(() => {
+          // Remains queued in IndexedDB/localStorage until next reconnect or manual Sync Now
+        });
+    },
+    [isSignedIn, isOnline, executePendingOp]
+  );
+
+  const handleSyncNow = useCallback(async () => {
+    if (!isSignedIn || !firebaseUser || !userProfile || !isOnline || syncingRef.current) {
+      return;
+    }
+    syncingRef.current = true;
+    setSyncingNow(true);
+    try {
+      const snapshotOps = [...pendingQueueRef.current].sort((a, b) => a.updatedAtMs - b.updatedAtMs);
+      for (const op of snapshotOps) {
+        try {
+          await executePendingOp(op);
+          setPendingQueue((prev) => removeOpFromList(prev, op.key));
+        } catch {
+          // Stop flushing further ops if connectivity dropped mid-sync
+          break;
+        }
+      }
+
+      const partnerUid =
+        couple && couple.partnerAId === firebaseUser.uid
+          ? couple.partnerBId
+          : couple?.partnerAId;
+      const fresh = await pullLatestFromServer(firebaseUser.uid, userProfile.coupleCode, partnerUid || undefined);
+      setFsTasks(fresh.tasks);
+      setCloudMirrorTasks(fresh.tasks);
+      setFsEvents(fresh.events);
+      setCloudMirrorEvents(fresh.events);
+      if (fresh.partnerProfile) {
+        setPartnerProfile(fresh.partnerProfile);
+        setPresenceNowMs(Date.now());
+      }
+      await updateUserPresenceInFirestore(firebaseUser.uid, true).catch(() => undefined);
+    } finally {
+      syncingRef.current = false;
+      setSyncingNow(false);
+    }
+  }, [isSignedIn, firebaseUser, userProfile, couple, isOnline, executePendingOp]);
+
+  // Automatically flush queued offline writes + pull partner changes when coming back online
+  useEffect(() => {
+    if (isSignedIn && isOnline && queueHydrated) {
+      handleSyncNow().catch(() => undefined);
+    }
+  }, [isSignedIn, isOnline, queueHydrated, handleSyncNow]);
+
   const logActivity = useCallback(
     (message: string, eventType: ActivityLogItem['eventType']) => {
       const act: ActivityLogItem = {
@@ -493,7 +706,13 @@ export default function App() {
         createdAtMs: Date.now(),
       };
       if (isSignedIn) {
-        createActivityInFirestore(act, currentCoupleCode, effectivePartnerUid).catch(() => undefined);
+        enqueueAndSyncOp({
+          kind: 'createActivity',
+          key: `act:${act.id}`,
+          entityId: act.id,
+          updatedAtMs: act.createdAtMs,
+          payload: act,
+        });
       } else {
         setLocalState((prev) => ({
           ...prev,
@@ -501,7 +720,7 @@ export default function App() {
         }));
       }
     },
-    [currentUserId, currentUserName, currentCoupleCode, effectivePartnerUid, isSignedIn]
+    [currentUserId, currentUserName, currentCoupleCode, effectivePartnerUid, isSignedIn, enqueueAndSyncOp]
   );
 
   const evaluateMilestones = useCallback(
@@ -579,11 +798,24 @@ export default function App() {
       }
 
       if (isSignedIn) {
+        const nowTs = Date.now();
         res.updatedTasks.forEach((t) => {
-          upsertTaskInFirestore(t, currentCoupleCode, effectivePartnerUid, false).catch(() => undefined);
+          enqueueAndSyncOp({
+            kind: 'upsertTask',
+            key: `task:${t.id}`,
+            entityId: t.id,
+            updatedAtMs: nowTs,
+            payload: { ...t, updatedAtMs: nowTs },
+            isNew: false,
+          });
         });
         res.removedTaskIds.forEach((id) => {
-          deleteTaskInFirestore(id).catch(() => undefined);
+          enqueueAndSyncOp({
+            kind: 'deleteTask',
+            key: `task:${id}`,
+            entityId: id,
+            updatedAtMs: nowTs,
+          });
         });
       } else {
         setLocalState((prev) => ({
@@ -696,17 +928,297 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [ownTasks, events, currentUserId, localState.soundEnabled, localState.hapticsEnabled, localState.alarmRingtone, logActivity]);
 
+  // WebRTC Timed Partner Call Engine
+  const cleanupWebRTC = useCallback(() => {
+    if (pcRef.current) {
+      try {
+        pcRef.current.close();
+      } catch {
+        // ignore
+      }
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((tr) => tr.stop());
+      localStreamRef.current = null;
+    }
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = null;
+    }
+    bufferedIceCandidatesRef.current = [];
+    setIsMuted(false);
+  }, []);
+
+  useEffect(() => {
+    if (!isSignedIn || !currentCoupleCode) {
+      setCallSession(null);
+      cleanupWebRTC();
+      return;
+    }
+    return subscribeCoupleCallSession(currentCoupleCode, setCallSession);
+  }, [isSignedIn, currentCoupleCode, cleanupWebRTC]);
+
+  // Subscribe ICE candidates when call is ringing/active
+  useEffect(() => {
+    if (!isSignedIn || !currentCoupleCode || !callSession?.callId) return;
+    if (callSession.status !== 'ringing' && callSession.status !== 'active') return;
+    return subscribeCallCandidates(currentCoupleCode, currentUserId, callSession.callId, async (docItem) => {
+      try {
+        const init = JSON.parse(docItem.candidateJson) as RTCIceCandidateInit;
+        const pc = pcRef.current;
+        if (pc && pc.remoteDescription) {
+          await pc.addIceCandidate(new RTCIceCandidate(init)).catch(() => undefined);
+        } else {
+          bufferedIceCandidatesRef.current.push(init);
+        }
+      } catch {
+        // ignore malformed candidate
+      }
+    });
+  }, [isSignedIn, currentCoupleCode, currentUserId, callSession?.callId, callSession?.status]);
+
+  // Apply remote SDP answer on caller side + play ring alert on incoming call
+  useEffect(() => {
+    if (!callSession) {
+      cleanupWebRTC();
+      setCallRemainingSeconds(0);
+      return;
+    }
+
+    if (callSession.status === 'ended' || callSession.status === 'declined') {
+      cleanupWebRTC();
+      setCallRemainingSeconds(0);
+      return;
+    }
+
+    if (
+      callSession.status === 'ringing' &&
+      callSession.calleeUid === currentUserId &&
+      notifiedRingCallIdRef.current !== callSession.callId
+    ) {
+      notifiedRingCallIdRef.current = callSession.callId;
+      playTone('ping', localState.soundEnabled, localState.hapticsEnabled, localState.timerRingtone);
+    }
+
+    if (
+      callSession.status === 'active' &&
+      callSession.callerUid === currentUserId &&
+      callSession.answerSdp &&
+      handledAnswerCallIdRef.current !== callSession.callId &&
+      pcRef.current
+    ) {
+      handledAnswerCallIdRef.current = callSession.callId;
+      pcRef.current
+        .setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: callSession.answerSdp }))
+        .then(async () => {
+          const pc = pcRef.current;
+          if (!pc) return;
+          for (const ice of bufferedIceCandidatesRef.current) {
+            await pc.addIceCandidate(new RTCIceCandidate(ice)).catch(() => undefined);
+          }
+          bufferedIceCandidatesRef.current = [];
+        })
+        .catch(() => undefined);
+    }
+  }, [callSession, currentUserId, cleanupWebRTC, localState.soundEnabled, localState.hapticsEnabled, localState.timerRingtone]);
+
+  const handleEndCall = useCallback(async () => {
+    cleanupWebRTC();
+    if (!isSignedIn || !currentCoupleCode) return;
+    try {
+      await endOrDeclineTimedCallInFirestore({
+        coupleCode: currentCoupleCode,
+        status: 'ended',
+        endedByUid: currentUserId,
+      });
+    } catch {
+      // ignore if already ended
+    }
+  }, [cleanupWebRTC, isSignedIn, currentCoupleCode, currentUserId]);
+
+  const handleDeclineCall = useCallback(async () => {
+    cleanupWebRTC();
+    if (!isSignedIn || !currentCoupleCode) return;
+    try {
+      await endOrDeclineTimedCallInFirestore({
+        coupleCode: currentCoupleCode,
+        status: 'declined',
+        endedByUid: currentUserId,
+      });
+    } catch {
+      // ignore
+    }
+  }, [cleanupWebRTC, isSignedIn, currentCoupleCode, currentUserId]);
+
+  // Countdown tick for active timed call (auto-ends at 00:00 or when offline)
+  useEffect(() => {
+    if (!callSession || callSession.status !== 'active') {
+      setCallRemainingSeconds(callSession?.status === 'ringing' ? callSession.durationSeconds : 0);
+      return;
+    }
+    const updateTick = () => {
+      const rem = computeCallRemainingSeconds(callSession, Date.now());
+      setCallRemainingSeconds(rem);
+      if (rem <= 0) {
+        playTone('pomodoro', localState.soundEnabled, localState.hapticsEnabled, localState.timerRingtone);
+        handleEndCall().catch(() => undefined);
+      }
+    };
+    updateTick();
+    const id = window.setInterval(updateTick, 1000);
+    return () => window.clearInterval(id);
+  }, [callSession, localState.soundEnabled, localState.hapticsEnabled, localState.timerRingtone, handleEndCall]);
+
+  // Safety offline auto-hangup: timed calls only run when both users are online
+  useEffect(() => {
+    if (
+      callSession &&
+      (callSession.status === 'active' || callSession.status === 'ringing') &&
+      (!isOnline || !isPartnerOnline)
+    ) {
+      cleanupWebRTC();
+    }
+  }, [callSession, isOnline, isPartnerOnline, cleanupWebRTC]);
+
+  const setupPeerConnection = useCallback(
+    async (callId: string, partnerUid: string) => {
+      cleanupWebRTC();
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Voice microphone access is unavailable in this browser.');
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      localStreamRef.current = stream;
+
+      const pc = new RTCPeerConnection(RTC_ICE_SERVERS);
+      pcRef.current = pc;
+
+      stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
+
+      pc.ontrack = (evt) => {
+        const remoteStream = evt.streams[0];
+        if (remoteAudioRef.current && remoteStream) {
+          remoteAudioRef.current.srcObject = remoteStream;
+          remoteAudioRef.current.play().catch(() => undefined);
+        }
+      };
+
+      pc.onicecandidate = (evt) => {
+        if (!evt.candidate || !currentCoupleCode) return;
+        addIceCandidateInFirestore({
+          coupleCode: currentCoupleCode,
+          id: generateId('ice'),
+          senderUid: currentUserId,
+          partnerUid,
+          callId,
+          candidateJson: JSON.stringify(evt.candidate.toJSON()),
+        }).catch(() => undefined);
+      };
+
+      return pc;
+    },
+    [cleanupWebRTC, currentCoupleCode, currentUserId]
+  );
+
+  const handleStartCall = useCallback(
+    async (durationMinutes: number) => {
+      setCallError('');
+      if (!isSignedIn || !currentCoupleCode || !effectivePartnerUid) {
+        setCallError('Pair with your partner using Google Sign-In first.');
+        return;
+      }
+      if (!isOnline || !isPartnerOnline) {
+        setCallError('Both users must be online to call each other on a timer.');
+        return;
+      }
+      setCallBusy(true);
+      try {
+        const callId = generateId('call');
+        const pc = await setupPeerConnection(callId, effectivePartnerUid);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await startTimedCallInFirestore({
+          coupleCode: currentCoupleCode,
+          callId,
+          callerUid: currentUserId,
+          callerName: currentUserName,
+          calleeUid: effectivePartnerUid,
+          durationSeconds: durationMinutes * 60,
+          offerSdp: offer.sdp || '',
+        });
+      } catch (err) {
+        cleanupWebRTC();
+        setCallError(err instanceof Error ? err.message : 'Could not start timed call.');
+      } finally {
+        setCallBusy(false);
+      }
+    },
+    [
+      isSignedIn,
+      currentCoupleCode,
+      effectivePartnerUid,
+      isOnline,
+      isPartnerOnline,
+      setupPeerConnection,
+      currentUserId,
+      currentUserName,
+      cleanupWebRTC,
+    ]
+  );
+
+  const handleAnswerCall = useCallback(async () => {
+    setCallError('');
+    if (!callSession || !currentCoupleCode || !effectivePartnerUid) return;
+    if (!isOnline || !isPartnerOnline) {
+      setCallError('Both users must be online to answer this call.');
+      return;
+    }
+    setCallBusy(true);
+    try {
+      const pc = await setupPeerConnection(callSession.callId, effectivePartnerUid);
+      await pc.setRemoteDescription(new RTCSessionDescription({ type: 'offer', sdp: callSession.offerSdp }));
+      for (const ice of bufferedIceCandidatesRef.current) {
+        await pc.addIceCandidate(new RTCIceCandidate(ice)).catch(() => undefined);
+      }
+      bufferedIceCandidatesRef.current = [];
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await answerTimedCallInFirestore({
+        coupleCode: currentCoupleCode,
+        answerSdp: answer.sdp || '',
+        durationSeconds: callSession.durationSeconds,
+      });
+    } catch (err) {
+      cleanupWebRTC();
+      setCallError(err instanceof Error ? err.message : 'Could not connect microphone for call.');
+    } finally {
+      setCallBusy(false);
+    }
+  }, [callSession, currentCoupleCode, effectivePartnerUid, isOnline, isPartnerOnline, setupPeerConnection, cleanupWebRTC]);
+
+  const handleToggleMute = useCallback(() => {
+    if (!localStreamRef.current) return;
+    const nextMuted = !isMuted;
+    localStreamRef.current.getAudioTracks().forEach((tr) => {
+      tr.enabled = !nextMuted;
+    });
+    setIsMuted(nextMuted);
+  }, [isMuted]);
+
   // Auth & Profile Handlers
   const handleGoogleSignIn = async () => {
     setAuthError('');
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google sign-in popup closed or blocked.');
+      setAuthError(formatGoogleAuthError(err));
     }
   };
 
   const handleSignOut = async () => {
+    if (firebaseUser) {
+      await updateUserPresenceInFirestore(firebaseUser.uid, false).catch(() => undefined);
+    }
+    cleanupWebRTC();
     await signOut(auth);
   };
 
@@ -722,13 +1234,20 @@ export default function App() {
         bio: nextProfile.bio,
         avatarDataUrl: nextProfile.avatarDataUrl.startsWith('data:image/')
           ? nextProfile.avatarDataUrl
-          : userProfile.avatarDataUrl || '',
+          : '',
         bannerDataUrl: nextProfile.bannerDataUrl.startsWith('data:image/')
           ? nextProfile.bannerDataUrl
-          : userProfile.bannerDataUrl || '',
+          : '',
+        bannerPreset: nextProfile.bannerPreset || 'nebula',
       };
       setUserProfile(updated);
-      await updateUserProfileStats(updated);
+      enqueueAndSyncOp({
+        kind: 'updateProfile',
+        key: 'profile:me',
+        entityId: updated.uid,
+        updatedAtMs: Date.now(),
+        payload: updated,
+      });
     }
   };
 
@@ -749,6 +1268,7 @@ export default function App() {
       vis === 'shared' && effectivePartnerUid
         ? Array.from(new Set([targetOwnerId, currentUserId, effectivePartnerUid])).slice(0, 2)
         : [targetOwnerId];
+    const nowTs = Date.now();
 
     const task: TaskItem = {
       id: existing?.id || generateId('task'),
@@ -766,14 +1286,22 @@ export default function App() {
       timerMinutes: payload.timerMinutes,
       repeatRule: existing?.repeatRule || 'none',
       visibility: vis,
-      completed: existing?.completed ?? false,
+      completed: payload.column === 'tomorrow' ? false : existing?.completed ?? false,
       subtasks: payload.subtasks,
-      completedAtMs: existing?.completedAtMs ?? 0,
-      createdAtMs: existing?.createdAtMs ?? Date.now(),
+      completedAtMs: payload.column === 'tomorrow' ? 0 : existing?.completedAtMs ?? 0,
+      createdAtMs: existing?.createdAtMs ?? nowTs,
+      updatedAtMs: nowTs,
     };
 
     if (isSignedIn) {
-      upsertTaskInFirestore(task, currentCoupleCode, effectivePartnerUid, !existing).catch(() => undefined);
+      enqueueAndSyncOp({
+        kind: 'upsertTask',
+        key: `task:${task.id}`,
+        entityId: task.id,
+        updatedAtMs: nowTs,
+        payload: task,
+        isNew: !existing,
+      });
     } else {
       setLocalState((prev) => ({
         ...prev,
@@ -787,11 +1315,13 @@ export default function App() {
   const handleToggleComplete = (taskId: string) => {
     const target = ownTasks.find((t) => t.id === taskId);
     if (!target || target.column === 'tomorrow') return;
+    const nowTs = Date.now();
     const nextCompleted = !target.completed;
     const updated: TaskItem = {
       ...target,
       completed: nextCompleted,
-      completedAtMs: nextCompleted ? Date.now() : 0,
+      completedAtMs: nextCompleted ? nowTs : 0,
+      updatedAtMs: nowTs,
     };
 
     if (nextCompleted) {
@@ -811,7 +1341,13 @@ export default function App() {
           totalTasksCompleted: userProfile.totalTasksCompleted + 1,
         };
         setUserProfile(nextProf);
-        updateUserProfileStats(nextProf).catch(() => undefined);
+        enqueueAndSyncOp({
+          kind: 'updateProfile',
+          key: 'profile:me',
+          entityId: nextProf.uid,
+          updatedAtMs: nowTs,
+          payload: nextProf,
+        });
       } else {
         setLocalState((prev) => ({ ...prev, completionDates: nextDates }));
       }
@@ -819,7 +1355,14 @@ export default function App() {
     }
 
     if (isSignedIn) {
-      upsertTaskInFirestore(updated, currentCoupleCode, effectivePartnerUid, false).catch(() => undefined);
+      enqueueAndSyncOp({
+        kind: 'upsertTask',
+        key: `task:${updated.id}`,
+        entityId: updated.id,
+        updatedAtMs: nowTs,
+        payload: updated,
+        isNew: false,
+      });
     } else {
       setLocalState((prev) => ({
         ...prev,
@@ -833,16 +1376,25 @@ export default function App() {
     if (!target || target.column === 'tomorrow') return;
     const subBefore = target.subtasks.find((s) => s.id === subtaskId);
     const becomingDone = Boolean(subBefore && !subBefore.done);
+    const nowTs = Date.now();
 
     const updated: TaskItem = {
       ...target,
       subtasks: target.subtasks.map((s) => (s.id === subtaskId ? { ...s, done: !s.done } : s)),
+      updatedAtMs: nowTs,
     };
     if (becomingDone) {
       playTone('check', localState.soundEnabled, localState.hapticsEnabled);
     }
     if (isSignedIn) {
-      upsertTaskInFirestore(updated, currentCoupleCode, effectivePartnerUid, false).catch(() => undefined);
+      enqueueAndSyncOp({
+        kind: 'upsertTask',
+        key: `task:${updated.id}`,
+        entityId: updated.id,
+        updatedAtMs: nowTs,
+        payload: updated,
+        isNew: false,
+      });
     } else {
       setLocalState((prev) => ({
         ...prev,
@@ -854,12 +1406,21 @@ export default function App() {
   const handleAddSubtask = (taskId: string, title: string) => {
     const target = ownTasks.find((t) => t.id === taskId);
     if (!target) return;
+    const nowTs = Date.now();
     const updated: TaskItem = {
       ...target,
       subtasks: [...target.subtasks, { id: generateId('sub'), title, done: false }].slice(0, 20),
+      updatedAtMs: nowTs,
     };
     if (isSignedIn) {
-      upsertTaskInFirestore(updated, currentCoupleCode, effectivePartnerUid, false).catch(() => undefined);
+      enqueueAndSyncOp({
+        kind: 'upsertTask',
+        key: `task:${updated.id}`,
+        entityId: updated.id,
+        updatedAtMs: nowTs,
+        payload: updated,
+        isNew: false,
+      });
     } else {
       setLocalState((prev) => ({
         ...prev,
@@ -871,18 +1432,29 @@ export default function App() {
   const handleMoveColumn = (taskId: string, column: TaskColumn) => {
     const target = ownTasks.find((t) => t.id === taskId);
     if (!target) return;
+    const nowTs = Date.now();
     const updated: TaskItem = {
       ...target,
       column,
+      completed: column === 'tomorrow' ? false : target.completed,
+      completedAtMs: column === 'tomorrow' ? 0 : target.completedAtMs,
       dateStr:
         column === 'today'
           ? todayStr
           : column === 'tomorrow'
           ? addDaysToDateStr(todayStr, 1)
           : target.dateStr,
+      updatedAtMs: nowTs,
     };
     if (isSignedIn) {
-      upsertTaskInFirestore(updated, currentCoupleCode, effectivePartnerUid, false).catch(() => undefined);
+      enqueueAndSyncOp({
+        kind: 'upsertTask',
+        key: `task:${updated.id}`,
+        entityId: updated.id,
+        updatedAtMs: nowTs,
+        payload: updated,
+        isNew: false,
+      });
     } else {
       setLocalState((prev) => ({
         ...prev,
@@ -892,8 +1464,14 @@ export default function App() {
   };
 
   const handleDeleteTask = (taskId: string) => {
+    const nowTs = Date.now();
     if (isSignedIn) {
-      deleteTaskInFirestore(taskId).catch(() => undefined);
+      enqueueAndSyncOp({
+        kind: 'deleteTask',
+        key: `task:${taskId}`,
+        entityId: taskId,
+        updatedAtMs: nowTs,
+      });
     } else {
       setLocalState((prev) => ({
         ...prev,
@@ -925,6 +1503,7 @@ export default function App() {
     eventType: CalendarEventType;
     visibility: VisibilityMode;
   }) => {
+    const nowTs = Date.now();
     const ev: CalendarEvent = {
       id: generateId('evt'),
       ownerId: currentUserId,
@@ -938,10 +1517,17 @@ export default function App() {
       alarmTime: payload.alarmTime,
       eventType: payload.eventType,
       visibility: payload.visibility,
+      updatedAtMs: nowTs,
     };
 
     if (isSignedIn) {
-      upsertCalendarEventInFirestore(ev, currentCoupleCode, effectivePartnerUid).catch(() => undefined);
+      enqueueAndSyncOp({
+        kind: 'upsertEvent',
+        key: `evt:${ev.id}`,
+        entityId: ev.id,
+        updatedAtMs: nowTs,
+        payload: ev,
+      });
     } else {
       setLocalState((prev) => ({
         ...prev,
@@ -953,7 +1539,12 @@ export default function App() {
 
   const handleDeleteEvent = (eventId: string) => {
     if (isSignedIn) {
-      deleteCalendarEventInFirestore(eventId).catch(() => undefined);
+      enqueueAndSyncOp({
+        kind: 'deleteEvent',
+        key: `evt:${eventId}`,
+        entityId: eventId,
+        updatedAtMs: Date.now(),
+      });
     } else {
       setLocalState((prev) => ({
         ...prev,
@@ -964,6 +1555,7 @@ export default function App() {
 
   const handleLogStudySession = useCallback(
     (payload: { mode: 'pomodoro' | 'stopwatch' | 'duo'; subject: string; durationMinutes: number }) => {
+      const nowTs = Date.now();
       const sess: StudySession = {
         id: generateId('sess'),
         ownerId: currentUserId,
@@ -973,17 +1565,29 @@ export default function App() {
         subject: payload.subject,
         durationMinutes: Math.max(1, payload.durationMinutes),
         dateStr: toDateStr(new Date()),
-        createdAtMs: Date.now(),
+        createdAtMs: nowTs,
       };
       if (isSignedIn) {
-        createStudySessionInFirestore(sess, currentCoupleCode, effectivePartnerUid).catch(() => undefined);
+        enqueueAndSyncOp({
+          kind: 'createSession',
+          key: `sess:${sess.id}`,
+          entityId: sess.id,
+          updatedAtMs: nowTs,
+          payload: sess,
+        });
         if (userProfile) {
           const nextProf = {
             ...userProfile,
             totalFocusMinutes: userProfile.totalFocusMinutes + sess.durationMinutes,
           };
           setUserProfile(nextProf);
-          updateUserProfileStats(nextProf).catch(() => undefined);
+          enqueueAndSyncOp({
+            kind: 'updateProfile',
+            key: 'profile:me',
+            entityId: nextProf.uid,
+            updatedAtMs: nowTs,
+            payload: nextProf,
+          });
         }
       } else {
         setLocalState((prev) => ({
@@ -994,7 +1598,7 @@ export default function App() {
       logActivity(`Logged ${sess.durationMinutes}m ${payload.mode} session (${payload.subject})`, 'pomodoro');
       evaluateMilestones(0, sess.durationMinutes);
     },
-    [currentUserId, currentCoupleCode, effectivePartnerUid, isSignedIn, userProfile, logActivity, evaluateMilestones]
+    [currentUserId, currentCoupleCode, effectivePartnerUid, isSignedIn, userProfile, enqueueAndSyncOp, logActivity, evaluateMilestones]
   );
 
   const handlePomodoroFinish = useCallback(
@@ -1049,7 +1653,12 @@ export default function App() {
 
   const handleMarkPingRead = (pingId: string) => {
     if (isSignedIn) {
-      markPingReadInFirestore(pingId).catch(() => undefined);
+      enqueueAndSyncOp({
+        kind: 'markPingRead',
+        key: `ping:${pingId}`,
+        entityId: pingId,
+        updatedAtMs: Date.now(),
+      });
     } else {
       setLocalState((prev) => ({
         ...prev,
@@ -1146,6 +1755,9 @@ export default function App() {
         couple={effectiveCouple}
         isGoogleSignedIn={isSignedIn}
         isOnline={isOnline}
+        pendingSyncCount={pendingQueue.length}
+        syncingNow={syncingNow}
+        onSyncNow={handleSyncNow}
         onSignInGoogle={handleGoogleSignIn}
         onSignOut={handleSignOut}
         authError={authError}
@@ -1214,9 +1826,16 @@ export default function App() {
             allTasks={allTasks}
             couple={effectiveCouple}
             partnerProfile={effectivePartnerProfile}
+            currentUid={currentUserId}
             isGoogleSignedIn={isSignedIn}
+            isMeOnline={isOnline}
+            isPartnerOnline={isPartnerOnline}
             demoPartnerEnabled={localState.demoPartnerEnabled}
             initialBondCode={initialBondCode}
+            authError={authError}
+            pendingSyncCount={pendingQueue.length}
+            syncingNow={syncingNow}
+            onSyncNow={handleSyncNow}
             onSignInGoogle={handleGoogleSignIn}
             onCreateBondCode={handleCreateBondCode}
             onJoinBondCode={handleJoinBondCode}
@@ -1226,8 +1845,22 @@ export default function App() {
                 demoPartnerEnabled: !prev.demoPartnerEnabled,
               }))
             }
-            onOpenPartnerCalendar={() => setPartnerCalendarOpen(true)}
-            onOpenPartnerNotifications={() => setPartnerNotificationsOpen(true)}
+            onOpenPartnerCalendar={() => {
+              if (bothUsersOnline) setPartnerCalendarOpen(true);
+            }}
+            onOpenPartnerNotifications={() => {
+              if (bothUsersOnline) setPartnerNotificationsOpen(true);
+            }}
+            callSession={callSession}
+            callRemainingSeconds={callRemainingSeconds}
+            callBusy={callBusy}
+            isMuted={isMuted}
+            callError={callError}
+            onStartCall={handleStartCall}
+            onAnswerCall={handleAnswerCall}
+            onDeclineCall={handleDeclineCall}
+            onEndCall={handleEndCall}
+            onToggleMute={handleToggleMute}
           />
         )}
       </AppShell>
@@ -1316,6 +1949,49 @@ export default function App() {
         onCloseCelebration={() => setCelebrationMilestones([])}
         onAcknowledgePing={handleMarkPingRead}
       />
+
+      {/* Hidden WebRTC Remote Audio Output */}
+      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+
+      {/* Global Incoming Call Overlay when user is on another tab */}
+      {callSession?.status === 'ringing' &&
+        callSession.calleeUid === currentUserId &&
+        activeTab !== 'partners' && (
+          <div
+            role="alertdialog"
+            aria-label="Incoming partner timed call"
+            className="fixed top-16 right-4 z-50 w-[calc(100%-2rem)] max-w-xs rounded-xl border ds-accent-soft ds-surface p-3.5 shadow-2xl space-y-2.5"
+          >
+            <div className="flex items-center gap-2 text-xs font-bold ds-accent-text">
+              <PhoneIncoming className="w-4 h-4 animate-bounce shrink-0" />
+              <span className="truncate">
+                {callSession.callerName} · {Math.round(callSession.durationSeconds / 60)}m Call
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDeclineCall}
+                className="flex-1 py-1.5 rounded-lg border ds-border ds-elevated text-xs font-semibold ds-text hover:text-rose-400 inline-flex items-center justify-center gap-1"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+                Decline
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('partners');
+                  handleAnswerCall().catch(() => undefined);
+                }}
+                disabled={!bothUsersOnline || callBusy}
+                className="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1 disabled:opacity-50"
+              >
+                <Phone className="w-3.5 h-3.5" />
+                Answer
+              </button>
+            </div>
+          </div>
+        )}
     </>
   );
 }

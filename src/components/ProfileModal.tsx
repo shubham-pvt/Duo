@@ -8,6 +8,7 @@ import {
   LogOut,
   Music,
   Play,
+  RefreshCw,
   Sliders,
   Timer,
   Trash2,
@@ -49,6 +50,10 @@ interface ProfileModalProps {
   dataSaver: boolean;
   onToggleDataSaver: () => void;
   isGoogleSignedIn: boolean;
+  isOnline: boolean;
+  pendingSyncCount: number;
+  syncingNow: boolean;
+  onSyncNow: () => void;
   coupleCode?: string;
   onSignInGoogle: () => void;
   onSignOut: () => void;
@@ -106,6 +111,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   dataSaver,
   onToggleDataSaver,
   isGoogleSignedIn,
+  isOnline,
+  pendingSyncCount,
+  syncingNow,
+  onSyncNow,
   coupleCode,
   onSignInGoogle,
   onSignOut,
@@ -115,6 +124,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [draftBio, setDraftBio] = useState(profile.bio);
   const [draftAvatar, setDraftAvatar] = useState(profile.avatarDataUrl);
   const [draftBanner, setDraftBanner] = useState(profile.bannerDataUrl);
+  const [draftBannerPreset, setDraftBannerPreset] = useState(profile.bannerPreset || 'nebula');
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
   const [uploadError, setUploadError] = useState('');
@@ -132,6 +142,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setDraftBio(profile.bio);
       setDraftAvatar(profile.avatarDataUrl);
       setDraftBanner(profile.bannerDataUrl);
+      setDraftBannerPreset(profile.bannerPreset || 'nebula');
       setSaveMessage('');
       setUploadError('');
     }
@@ -153,6 +164,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         bio: draftBio.trim(),
         avatarDataUrl: compressed,
         bannerDataUrl: draftBanner,
+        bannerPreset: draftBannerPreset,
       });
       setSaveMessage('Profile picture updated');
       window.setTimeout(() => setSaveMessage(''), 2200);
@@ -168,6 +180,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       bio: draftBio.trim(),
       avatarDataUrl: '',
       bannerDataUrl: draftBanner,
+      bannerPreset: draftBannerPreset,
     });
   };
 
@@ -176,9 +189,32 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     try {
       const compressed = await compressImageToDataUrl(file, 720, 120000);
       setDraftBanner(compressed);
+      await onSaveProfile({
+        displayName: draftName.trim() || profile.displayName || 'Student',
+        bio: draftBio.trim(),
+        avatarDataUrl: draftAvatar,
+        bannerDataUrl: compressed,
+        bannerPreset: draftBannerPreset,
+      });
+      setSaveMessage('Banner updated');
+      window.setTimeout(() => setSaveMessage(''), 2200);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Could not load banner image.');
     }
+  };
+
+  const handleSelectBannerPreset = async (presetId: string) => {
+    setDraftBanner('');
+    setDraftBannerPreset(presetId);
+    await onSaveProfile({
+      displayName: draftName.trim() || profile.displayName || 'Student',
+      bio: draftBio.trim(),
+      avatarDataUrl: draftAvatar,
+      bannerDataUrl: '',
+      bannerPreset: presetId,
+    });
+    setSaveMessage('Banner updated');
+    window.setTimeout(() => setSaveMessage(''), 2200);
   };
 
   const handleWallpaperUpload = async (file: File) => {
@@ -230,6 +266,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         bio: draftBio.trim().slice(0, 240),
         avatarDataUrl: draftAvatar,
         bannerDataUrl: draftBanner,
+        bannerPreset: draftBannerPreset,
       });
       setSaveMessage('Profile saved');
       window.setTimeout(() => setSaveMessage(''), 2200);
@@ -237,6 +274,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setSaving(false);
     }
   };
+
+  const activeBannerPresetObj =
+    PROFILE_BANNER_PRESETS.find((p) => p.id === draftBannerPreset) ?? PROFILE_BANNER_PRESETS[0];
 
   return (
     <div
@@ -268,9 +308,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-5">
           {/* Profile Identity Section */}
           <form onSubmit={handleSave} className="space-y-3.5">
-            {/* Banner + Avatar Live Preview (single upload lives in Customization below) */}
-            <div className="rounded-xl border ds-border overflow-hidden ds-elevated">
-              <div className="relative h-24 w-full ds-subtle overflow-hidden">
+            {/* Banner + Avatar Live Preview (Explicit z-index & overflow-visible overlap so avatar is 100% visible in front of banner) */}
+            <div className="rounded-xl border ds-border ds-elevated">
+              <div
+                data-testid="profile-banner-preview"
+                className="relative z-0 h-28 sm:h-32 w-full rounded-t-xl ds-subtle overflow-hidden"
+              >
                 {draftBanner ? (
                   <img
                     src={draftBanner}
@@ -281,21 +324,35 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 ) : (
                   <div
                     className="w-full h-full"
-                    style={{ background: PROFILE_BANNER_PRESETS[0].gradient }}
+                    style={{ background: activeBannerPresetObj.gradient }}
                   />
                 )}
-                <button
-                  type="button"
-                  onClick={() => bannerInputRef.current?.click()}
-                  className="absolute right-2 bottom-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/65 text-white text-[11px] font-medium hover:bg-black/80"
-                >
-                  <ImagePlus className="w-3 h-3" />
-                  Banner
-                </button>
+                <div className="absolute right-2.5 top-2.5 z-10 flex items-center gap-1.5">
+                  {draftBanner && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectBannerPreset(draftBannerPreset)}
+                      data-testid="reset-profile-banner-btn"
+                      className="px-2 py-1 rounded-lg bg-black/65 text-white text-[11px] font-medium hover:bg-black/80"
+                    >
+                      Reset
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => bannerInputRef.current?.click()}
+                    data-testid="change-profile-banner-btn"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/65 text-white text-[11px] font-medium hover:bg-black/80"
+                  >
+                    <ImagePlus className="w-3 h-3" />
+                    Change Banner
+                  </button>
+                </div>
                 <input
                   ref={bannerInputRef}
                   type="file"
                   accept="image/png,image/jpeg,image/webp"
+                  aria-label="Upload custom profile banner"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
@@ -305,8 +362,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 />
               </div>
 
-              <div className="px-3.5 pb-3 -mt-7 flex items-end justify-between gap-3">
-                <div className="w-14 h-14 rounded-2xl border-2 border-[var(--bg-surface)] ds-surface overflow-hidden flex items-center justify-center shadow-md">
+              <div
+                data-testid="profile-avatar-overlap-row"
+                className="relative z-20 px-4 -mt-9 sm:-mt-10 pb-2 flex items-end justify-between gap-3"
+              >
+                <div
+                  data-testid="profile-avatar-frame"
+                  className="relative z-20 w-16 h-16 sm:w-20 sm:h-20 rounded-2xl border-4 border-[var(--bg-surface)] ds-surface overflow-hidden flex items-center justify-center shadow-xl shrink-0"
+                >
                   {draftAvatar ? (
                     <img
                       src={draftAvatar}
@@ -315,24 +378,35 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       className="w-full h-full object-cover"
                     />
                   ) : (
-                    <span className="text-lg font-bold ds-accent-text">
+                    <span className="text-lg sm:text-xl font-bold ds-accent-text">
                       {(draftName || 'S').slice(0, 2).toUpperCase()}
                     </span>
                   )}
                 </div>
 
-                {draftBanner && (
-                  <button
-                    type="button"
-                    onClick={() => setDraftBanner('')}
-                    className="text-[11px] ds-text-muted hover:text-rose-400"
-                  >
-                    Reset Banner
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5 pb-1">
+                  {PROFILE_BANNER_PRESETS.map((bp) => {
+                    const selected = !draftBanner && draftBannerPreset === bp.id;
+                    return (
+                      <button
+                        key={bp.id}
+                        type="button"
+                        onClick={() => handleSelectBannerPreset(bp.id)}
+                        aria-label={`Use ${bp.label} profile banner`}
+                        aria-pressed={selected}
+                        data-testid={`banner-preset-${bp.id}`}
+                        title={bp.label}
+                        className={`w-5 h-5 rounded-full border-2 transition-transform ${
+                          selected ? 'border-white scale-110' : 'border-white/30 hover:scale-105'
+                        }`}
+                        style={{ background: bp.gradient }}
+                      />
+                    );
+                  })}
+                </div>
               </div>
 
-              <div className="px-3.5 pb-3 space-y-0.5">
+              <div className="px-4 pb-3.5 rounded-b-xl space-y-0.5">
                 <p className="text-sm font-bold ds-text truncate">
                   {draftName.trim() || 'Student'}
                 </p>
@@ -778,14 +852,32 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             <div className="p-3 rounded-xl border ds-border ds-elevated space-y-2.5">
               <PWAInstallButton bondCode={coupleCode} />
               {isGoogleSignedIn ? (
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  className="w-full py-2 rounded-lg border ds-border ds-surface text-xs font-semibold ds-text inline-flex items-center justify-center gap-1.5 hover:opacity-90"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Sign Out of Google Sync
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={onSyncNow}
+                    disabled={!isOnline || syncingNow}
+                    data-testid="manual-sync-now-btn"
+                    className="w-full py-2 rounded-lg ds-accent-btn text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingNow ? 'animate-spin' : ''}`} />
+                    {!isOnline
+                      ? `Offline (${pendingSyncCount} change${pendingSyncCount === 1 ? '' : 's'} queued)`
+                      : syncingNow
+                      ? 'Syncing Cloud & Partner...'
+                      : pendingSyncCount > 0
+                      ? `Sync Now (${pendingSyncCount} pending)`
+                      : 'Sync Now'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    className="w-full py-2 rounded-lg border ds-border ds-surface text-xs font-semibold ds-text inline-flex items-center justify-center gap-1.5 hover:opacity-90"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out of Google Sync
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
@@ -796,7 +888,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   Sign in with Google for Live Partner Sync
                 </button>
               )}
-              {authError && <p className="text-[11px] text-rose-400">{authError}</p>}
+              {authError && (
+                <p role="alert" className="text-[11px] text-rose-400 leading-relaxed">
+                  {authError}
+                </p>
+              )}
             </div>
           </section>
         </div>
@@ -804,3 +900,4 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     </div>
   );
 };
+

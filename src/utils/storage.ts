@@ -102,6 +102,7 @@ function normalizeProfile(raw: unknown): LocalProfile {
       bio: typeof obj.bio === 'string' ? obj.bio.slice(0, 240) : '',
       avatarDataUrl: typeof obj.avatarDataUrl === 'string' ? obj.avatarDataUrl : '',
       bannerDataUrl: typeof obj.bannerDataUrl === 'string' ? obj.bannerDataUrl : '',
+      bannerPreset: typeof obj.bannerPreset === 'string' && obj.bannerPreset.trim() ? obj.bannerPreset.slice(0, 32) : 'nebula',
     };
   }
   return {
@@ -109,6 +110,7 @@ function normalizeProfile(raw: unknown): LocalProfile {
     bio: 'Focused daily revision · Building exam consistency',
     avatarDataUrl: '',
     bannerDataUrl: '',
+    bannerPreset: 'nebula',
   };
 }
 
@@ -341,6 +343,7 @@ export function createInitialWorkspaceState(): LocalWorkspaceState {
       bio: 'Focused daily revision · Building exam consistency',
       avatarDataUrl: '',
       bannerDataUrl: '',
+      bannerPreset: 'nebula',
     },
   };
 }
@@ -388,6 +391,7 @@ function normalizeTask(raw: unknown, fallbackOwnerId: string): TaskItem | null {
     subtasks: normalizeSubtasks(obj.subtasks),
     completedAtMs: typeof obj.completedAtMs === 'number' && Number.isFinite(obj.completedAtMs) ? obj.completedAtMs : 0,
     createdAtMs: typeof obj.createdAtMs === 'number' && Number.isFinite(obj.createdAtMs) ? obj.createdAtMs : 0,
+    updatedAtMs: typeof obj.updatedAtMs === 'number' && Number.isFinite(obj.updatedAtMs) ? obj.updatedAtMs : 0,
   };
 }
 

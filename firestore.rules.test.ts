@@ -63,9 +63,20 @@ test('partnerMessages enforces couple membership, image data-URI bounds, and rec
   assert.match(rulesContent, /affectedKeys\(\)\.hasOnly\(\['read'\]\)/);
 });
 
-test('users rules validate profile bio, avatarDataUrl, and bannerDataUrl bounds', () => {
+test('users rules validate profile bio, avatarDataUrl, bannerDataUrl, bannerPreset, and presence bounds', () => {
   assert.match(rulesContent, /data\.bio\.size\(\) <= 240/);
   assert.match(rulesContent, /data\.avatarDataUrl\.size\(\) <= 70000/);
   assert.match(rulesContent, /data\.bannerDataUrl\.size\(\) <= 150000/);
+  assert.match(rulesContent, /data\.bannerPreset\.size\(\) <= 32/);
+  assert.match(rulesContent, /data\.isOnline is bool/);
+  assert.match(rulesContent, /data\.lastSeenMs is int && data\.lastSeenMs >= 0/);
 });
+
+test('calls and candidates enforce couple membership, strict bounds, and action-based status transitions', () => {
+  assert.match(rulesContent, /match \/calls\/\{coupleCode\}/);
+  assert.match(rulesContent, /data\.status in \['ringing', 'active', 'ended', 'declined'\]/);
+  assert.match(rulesContent, /data\.offerSdp\.size\(\) <= 32000/);
+  assert.match(rulesContent, /match \/candidates\/\{candidateId\}[\s\S]*allow list: if isSignedIn\(\) && request\.auth\.uid in resource\.data\.memberIds;/);
+});
+
 

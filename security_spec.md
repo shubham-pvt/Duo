@@ -8,6 +8,7 @@
 5. **Path Variable & Payload Size Hardening**: Every document ID matches `^[a-zA-Z0-9_\\-]+$` (`<= 128` chars), and every string and array field enforces strict `.size()` bounds (including compressed `avatarDataUrl <= 70000` and `bannerDataUrl <= 150000` with base64 image data-URI validation on `/users/{userId}`).
 6. **Temporal Integrity**: `createdAt` and `updatedAt` are validated against `request.time`, and `createdAt` / `ownerId` / `uid` / `code` remain immutable after creation.
 7. **Verified Email Gate**: All authenticated writes require `request.auth.token.email_verified == true`.
+8. **Couple-Gated Timed Call Signaling**: `/calls/{coupleCode}` and `/calls/{coupleCode}/candidates/{candidateId}` are readable/writable strictly by current members of `couples/{coupleCode}` with bounded SDP/candidate lengths, immutable `coupleCode`/`createdAt`, and server `request.time` timestamps.
 
 ## 2. Dirty Dozen Payloads (Expected: PERMISSION_DENIED)
 1. Unauthenticated read or write on `/tasks/{taskId}` (`request.auth == null`).
@@ -21,4 +22,5 @@
 9. Non-member reading a `visibility == 'private'` task belonging to another user.
 10. Client-forged `createdAt` timestamp (not matching `request.time`) on `/couples/{coupleCode}`.
 11. Mutating immutable `ownerId` or `createdAt` on `/tasks/{taskId}` update.
-12. Partner hijacking `partnerAId` or overwriting an already-claimed `partnerBId` on `/couples/{coupleCode}`, or sending an oversized/invalid-URI `imageDataUrl` on `/partnerMessages/{messageId}`.
+12. Partner hijacking `partnerAId` or overwriting an already-claimed `partnerBId` on `/couples/{coupleCode}`, sending an oversized/invalid-URI `imageDataUrl` on `/partnerMessages/{messageId}`, or non-member writing `/calls/{coupleCode}`.
+

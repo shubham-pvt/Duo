@@ -100,6 +100,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'displayName', 'photoUrl', 'bio', 'avatarDataUrl', 'bannerDataUrl',
+          'bannerPreset', 'isOnline', 'lastSeenMs',
           'coupleCode', 'dailyGoalTasks', 'currentStreak', 'longestStreak',
           'lastCompletedDate', 'completionDates', 'totalFocusMinutes',
           'totalTasksCompleted', 'createdAt', 'updatedAt'
@@ -118,6 +119,9 @@ service cloud.firestore {
           && data.bannerDataUrl.size() <= 150000
           && (data.bannerDataUrl == '' || data.bannerDataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'))
         ))
+        && (!('bannerPreset' in data) || (data.bannerPreset is string && data.bannerPreset.size() <= 32))
+        && (!('isOnline' in data) || data.isOnline is bool)
+        && (!('lastSeenMs' in data) || (data.lastSeenMs is int && data.lastSeenMs >= 0))
         && data.coupleCode is string && data.coupleCode.size() <= 32
         && (data.coupleCode == '' || isValidCoupleCode(data.coupleCode))
         && data.dailyGoalTasks is int && data.dailyGoalTasks >= 1 && data.dailyGoalTasks <= 50
@@ -197,7 +201,7 @@ service cloud.firestore {
           'id', 'ownerId', 'assignedByUid', 'assignedByName', 'coupleCode',
           'memberIds', 'title', 'column', 'dateStr', 'subject', 'priority',
           'alarmTime', 'timerMinutes', 'repeatRule', 'visibility', 'completed',
-          'subtasks', 'completedAtMs', 'createdAt', 'updatedAt'
+          'subtasks', 'completedAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.ownerId)
@@ -219,6 +223,7 @@ service cloud.firestore {
         && data.completed is bool
         && isValidSubtaskList(data.subtasks)
         && data.completedAtMs is int && data.completedAtMs >= 0
+        && (!('updatedAtMs' in data) || (data.updatedAtMs is int && data.updatedAtMs >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -230,7 +235,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'ownerId', 'coupleCode', 'memberIds', 'title',
-          'dateStr', 'alarmTime', 'eventType', 'visibility', 'createdAt', 'updatedAt'
+          'dateStr', 'alarmTime', 'eventType', 'visibility', 'updatedAtMs', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.ownerId)
@@ -243,6 +248,7 @@ service cloud.firestore {
         && data.eventType in ['exam', 'paper', 'deadline', 'study']
         && data.visibility in ['shared', 'private']
         && (data.visibility == 'shared' || (data.memberIds.size() == 1 && data.memberIds[0] == data.ownerId))
+        && (!('updatedAtMs' in data) || (data.updatedAtMs is int && data.updatedAtMs >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -341,6 +347,48 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidTimedCallSession(data) {
+      return data.keys().hasAll([
+          'coupleCode', 'callId', 'callerUid', 'callerName', 'calleeUid',
+          'status', 'durationSeconds', 'startedAtMs', 'endsAtMs',
+          'offerSdp', 'answerSdp', 'endedByUid', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'coupleCode', 'callId', 'callerUid', 'callerName', 'calleeUid',
+          'status', 'durationSeconds', 'startedAtMs', 'endsAtMs',
+          'offerSdp', 'answerSdp', 'endedByUid', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidCoupleCode(data.coupleCode)
+        && isValidId(data.callId)
+        && isValidId(data.callerUid)
+        && data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 80
+        && isValidId(data.calleeUid)
+        && data.callerUid != data.calleeUid
+        && data.status in ['ringing', 'active', 'ended', 'declined']
+        && data.durationSeconds is int && data.durationSeconds >= 60 && data.durationSeconds <= 7200
+        && data.startedAtMs is int && data.startedAtMs >= 0
+        && data.endsAtMs is int && data.endsAtMs >= 0
+        && data.offerSdp is string && data.offerSdp.size() <= 32000
+        && data.answerSdp is string && data.answerSdp.size() <= 32000
+        && data.endedByUid is string && data.endedByUid.size() <= 128
+        && data.updatedAtMs is int && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCallIceCandidateDoc(data) {
+      return data.keys().hasAll(['id', 'senderUid', 'callId', 'memberIds', 'candidateJson', 'createdAtMs', 'createdAt'])
+        && data.keys().hasOnly(['id', 'senderUid', 'callId', 'memberIds', 'candidateJson', 'createdAtMs', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.senderUid)
+        && isValidId(data.callId)
+        && isValidMemberIds(data.memberIds)
+        && data.memberIds.size() == 2
+        && data.candidateJson is string && data.candidateJson.size() >= 2 && data.candidateJson.size() <= 4000
+        && data.createdAtMs is int && data.createdAtMs >= 0
+        && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /users/{userId} {
@@ -365,6 +413,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'photoUrl', 'bio', 'avatarDataUrl', 'bannerDataUrl',
+          'bannerPreset', 'isOnline', 'lastSeenMs',
           'coupleCode', 'dailyGoalTasks', 'currentStreak', 'longestStreak',
           'lastCompletedDate', 'completionDates', 'totalFocusMinutes',
           'totalTasksCompleted', 'updatedAt'
@@ -489,7 +538,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'column', 'dateStr', 'subject', 'priority', 'alarmTime',
               'timerMinutes', 'repeatRule', 'visibility', 'coupleCode', 'memberIds',
-              'completed', 'subtasks', 'completedAtMs', 'updatedAt'
+              'completed', 'subtasks', 'completedAtMs', 'updatedAtMs', 'updatedAt'
             ])
           )
           ||
@@ -499,7 +548,7 @@ service cloud.firestore {
             && isCoupleMember(existing().coupleCode)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'column', 'dateStr', 'subject', 'priority', 'alarmTime',
-              'timerMinutes', 'repeatRule', 'updatedAt'
+              'timerMinutes', 'repeatRule', 'updatedAtMs', 'updatedAt'
             ])
           )
         );
@@ -535,7 +584,7 @@ service cloud.firestore {
         && areValidCoupleMembers(incoming().coupleCode, incoming().memberIds)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'dateStr', 'alarmTime', 'eventType', 'visibility',
-          'coupleCode', 'memberIds', 'updatedAt'
+          'coupleCode', 'memberIds', 'updatedAtMs', 'updatedAt'
         ]);
 
       allow delete: if isSignedIn() && isValidId(eventId) && existing().ownerId == request.auth.uid;
@@ -638,6 +687,87 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(messageId) && (
         existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid
       );
+    }
+
+    match /calls/{coupleCode} {
+      allow get: if isSignedIn() && isValidCoupleCode(coupleCode) && isCoupleMember(coupleCode);
+      allow list: if isSignedIn() && (
+        resource.data.callerUid == request.auth.uid
+        || resource.data.calleeUid == request.auth.uid
+      );
+
+      allow create: if isSignedIn()
+        && isValidCoupleCode(coupleCode)
+        && isValidTimedCallSession(incoming())
+        && incoming().coupleCode == coupleCode
+        && incoming().callerUid == request.auth.uid
+        && incoming().status == 'ringing'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isCoupleMember(coupleCode);
+
+      allow update: if isSignedIn()
+        && isValidCoupleCode(coupleCode)
+        && isValidTimedCallSession(incoming())
+        && incoming().coupleCode == existing().coupleCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isCoupleMember(coupleCode)
+        && (
+          (
+            existing().status == 'ringing'
+            && existing().calleeUid == request.auth.uid
+            && incoming().status == 'active'
+            && incoming().callId == existing().callId
+            && incoming().callerUid == existing().callerUid
+            && incoming().calleeUid == existing().calleeUid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'answerSdp', 'startedAtMs', 'endsAtMs', 'updatedAtMs', 'updatedAt'
+            ])
+          )
+          ||
+          (
+            existing().status in ['ringing', 'active']
+            && (existing().callerUid == request.auth.uid || existing().calleeUid == request.auth.uid)
+            && incoming().status in ['ended', 'declined']
+            && incoming().endedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'endedByUid', 'updatedAtMs', 'updatedAt'
+            ])
+          )
+          ||
+          (
+            (existing().status in ['ended', 'declined'] || (existing().status == 'active' && existing().endsAtMs > 0 && request.time.toMillis() > existing().endsAtMs))
+            && incoming().callerUid == request.auth.uid
+            && incoming().status == 'ringing'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'callId', 'callerUid', 'callerName', 'calleeUid', 'status',
+              'durationSeconds', 'startedAtMs', 'endsAtMs', 'offerSdp',
+              'answerSdp', 'endedByUid', 'updatedAtMs', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidCoupleCode(coupleCode) && isCoupleMember(coupleCode);
+
+      match /candidates/{candidateId} {
+        allow get: if isSignedIn() && isValidCoupleCode(coupleCode) && isValidId(candidateId) && request.auth.uid in existing().memberIds;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+
+        allow create: if isSignedIn()
+          && isValidCoupleCode(coupleCode)
+          && isValidId(candidateId)
+          && isValidCallIceCandidateDoc(incoming())
+          && incoming().id == candidateId
+          && incoming().senderUid == request.auth.uid
+          && request.auth.uid in incoming().memberIds
+          && incoming().createdAt == request.time
+          && isCoupleMember(coupleCode)
+          && areValidCoupleMembers(coupleCode, incoming().memberIds);
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidCoupleCode(coupleCode) && isValidId(candidateId) && isCoupleMember(coupleCode);
+      }
     }
   }
 }

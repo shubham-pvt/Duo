@@ -3,6 +3,8 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
+  getDocsFromServer,
   limit,
   onSnapshot,
   query,
@@ -72,6 +74,9 @@ export async function ensureUserProfileInFirestore(user: User): Promise<UserProf
         bio: typeof d.bio === 'string' ? d.bio : '',
         avatarDataUrl: typeof d.avatarDataUrl === 'string' ? d.avatarDataUrl : '',
         bannerDataUrl: typeof d.bannerDataUrl === 'string' ? d.bannerDataUrl : '',
+        bannerPreset: typeof d.bannerPreset === 'string' ? d.bannerPreset : 'nebula',
+        isOnline: typeof d.isOnline === 'boolean' ? d.isOnline : false,
+        lastSeenMs: Number(d.lastSeenMs || 0),
         coupleCode: String(d.coupleCode || ''),
         dailyGoalTasks: Number(d.dailyGoalTasks || 5),
         currentStreak: Number(d.currentStreak || 0),
@@ -116,6 +121,9 @@ export async function ensureUserProfileInFirestore(user: User): Promise<UserProf
     bio: '',
     avatarDataUrl: '',
     bannerDataUrl: '',
+    bannerPreset: 'nebula',
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    lastSeenMs: Date.now(),
     coupleCode: '',
     dailyGoalTasks: 5,
     currentStreak: 0,
@@ -134,6 +142,9 @@ export async function ensureUserProfileInFirestore(user: User): Promise<UserProf
       bio: '',
       avatarDataUrl: '',
       bannerDataUrl: '',
+      bannerPreset: 'nebula',
+      isOnline: Boolean(newProfile.isOnline),
+      lastSeenMs: Date.now(),
       coupleCode: '',
       dailyGoalTasks: newProfile.dailyGoalTasks,
       currentStreak: 0,
@@ -161,6 +172,7 @@ export async function updateUserProfileStats(profile: UserProfile): Promise<void
       bio: clampStr(profile.bio, 240),
       avatarDataUrl: clampDataImage(profile.avatarDataUrl, 70000),
       bannerDataUrl: clampDataImage(profile.bannerDataUrl, 150000),
+      bannerPreset: clampStr(profile.bannerPreset, 32, 'nebula'),
       coupleCode: clampStr(profile.coupleCode, 32),
       dailyGoalTasks: clampInt(profile.dailyGoalTasks, 1, 50, 5),
       currentStreak: clampInt(profile.currentStreak, 0, 5000, 0),
@@ -173,6 +185,22 @@ export async function updateUserProfileStats(profile: UserProfile): Promise<void
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function updateUserPresenceInFirestore(
+  uid: string,
+  isOnline: boolean
+): Promise<void> {
+  const safeUid = sanitizeId(uid);
+  try {
+    await updateDoc(doc(db, 'users', safeUid), {
+      isOnline: Boolean(isOnline),
+      lastSeenMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${safeUid}`);
   }
 }
 
@@ -312,6 +340,7 @@ export async function upsertTaskInFirestore(
       done: Boolean(s.done),
     })),
     completedAtMs: clampInt(task.completedAtMs, 0, Number.MAX_SAFE_INTEGER, 0),
+    updatedAtMs: clampInt(task.updatedAtMs ?? Date.now(), 0, Number.MAX_SAFE_INTEGER, Date.now()),
     updatedAt: serverTimestamp(),
   };
 
@@ -364,6 +393,7 @@ export async function upsertCalendarEventInFirestore(
     alarmTime: clampStr(evt.alarmTime, 10),
     eventType: evt.eventType,
     visibility: evt.visibility,
+    updatedAtMs: clampInt(evt.updatedAtMs ?? Date.now(), 0, Number.MAX_SAFE_INTEGER, Date.now()),
     updatedAt: serverTimestamp(),
   };
 
@@ -543,6 +573,7 @@ export function subscribeCoupleWorkspace(
             completed: Boolean(data.completed),
             subtasks: Array.isArray(data.subtasks) ? data.subtasks : [],
             completedAtMs: Number(data.completedAtMs || 0),
+            updatedAtMs: Number(data.updatedAtMs || data.completedAtMs || 0),
           } satisfies TaskItem;
         });
         callbacks.onTasks(items);
@@ -572,6 +603,7 @@ export function subscribeCoupleWorkspace(
             alarmTime: String(data.alarmTime || ''),
             eventType: data.eventType as CalendarEvent['eventType'],
             visibility: data.visibility as CalendarEvent['visibility'],
+            updatedAtMs: Number(data.updatedAtMs || 0),
           } satisfies CalendarEvent;
         });
         callbacks.onEvents(items);
@@ -705,3 +737,113 @@ export function subscribeCoupleWorkspace(
     unsubs.forEach((u) => u());
   };
 }
+
+function mapDocToUserProfile(d: Record<string, unknown>, fallbackCoupleCode: string): UserProfile {
+  return {
+    uid: String(d.uid),
+    displayName: String(d.displayName || 'Partner'),
+    photoUrl: typeof d.photoUrl === 'string' ? d.photoUrl : undefined,
+    bio: typeof d.bio === 'string' ? d.bio : '',
+    avatarDataUrl: typeof d.avatarDataUrl === 'string' ? d.avatarDataUrl : '',
+    bannerDataUrl: typeof d.bannerDataUrl === 'string' ? d.bannerDataUrl : '',
+    bannerPreset: typeof d.bannerPreset === 'string' ? d.bannerPreset : 'nebula',
+    isOnline: typeof d.isOnline === 'boolean' ? d.isOnline : false,
+    lastSeenMs: Number(d.lastSeenMs || 0),
+    coupleCode: String(d.coupleCode || fallbackCoupleCode),
+    dailyGoalTasks: Number(d.dailyGoalTasks || 5),
+    currentStreak: Number(d.currentStreak || 0),
+    longestStreak: Number(d.longestStreak || 0),
+    lastCompletedDate: typeof d.lastCompletedDate === 'string' ? d.lastCompletedDate : undefined,
+    completionDates: Array.isArray(d.completionDates) ? (d.completionDates as string[]) : [],
+    totalFocusMinutes: Number(d.totalFocusMinutes || 0),
+    totalTasksCompleted: Number(d.totalTasksCompleted || 0),
+  };
+}
+
+export function subscribePartnerProfile(
+  partnerUid: string,
+  coupleCode: string,
+  onProfile: (profile: UserProfile | null) => void
+): Unsubscribe {
+  const safeUid = sanitizeId(partnerUid);
+  return onSnapshot(
+    doc(db, 'users', safeUid),
+    (snap) => {
+      if (!snap.exists()) {
+        onProfile(null);
+        return;
+      }
+      onProfile(mapDocToUserProfile(snap.data(), coupleCode));
+    },
+    (err) => handleFirestoreError(err, OperationType.GET, `users/${safeUid}`)
+  );
+}
+
+export async function pullLatestFromServer(
+  uid: string,
+  coupleCode: string,
+  partnerUid?: string
+): Promise<{
+  tasks: TaskItem[];
+  events: CalendarEvent[];
+  partnerProfile: UserProfile | null;
+}> {
+  const safeUid = sanitizeId(uid);
+  const tasksSnap = await getDocsFromServer(
+    query(collection(db, 'tasks'), where('memberIds', 'array-contains', safeUid), limit(60))
+  );
+  const tasks: TaskItem[] = tasksSnap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: String(data.id),
+      ownerId: String(data.ownerId),
+      assignedByUid: String(data.assignedByUid),
+      assignedByName: String(data.assignedByName || ''),
+      coupleCode: String(data.coupleCode || ''),
+      memberIds: Array.isArray(data.memberIds) ? data.memberIds : [safeUid],
+      title: String(data.title || ''),
+      column: data.column as TaskItem['column'],
+      dateStr: String(data.dateStr || ''),
+      subject: String(data.subject || 'General'),
+      priority: data.priority as TaskItem['priority'],
+      alarmTime: String(data.alarmTime || ''),
+      timerMinutes: Number(data.timerMinutes || 0),
+      repeatRule: data.repeatRule as TaskItem['repeatRule'],
+      visibility: data.visibility as TaskItem['visibility'],
+      completed: Boolean(data.completed),
+      subtasks: Array.isArray(data.subtasks) ? data.subtasks : [],
+      completedAtMs: Number(data.completedAtMs || 0),
+      updatedAtMs: Number(data.updatedAtMs || data.completedAtMs || 0),
+    } satisfies TaskItem;
+  });
+
+  const eventsSnap = await getDocsFromServer(
+    query(collection(db, 'calendarEvents'), where('memberIds', 'array-contains', safeUid), limit(40))
+  );
+  const events: CalendarEvent[] = eventsSnap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: String(data.id),
+      ownerId: String(data.ownerId),
+      coupleCode: String(data.coupleCode || ''),
+      memberIds: Array.isArray(data.memberIds) ? data.memberIds : [safeUid],
+      title: String(data.title || ''),
+      dateStr: String(data.dateStr || ''),
+      alarmTime: String(data.alarmTime || ''),
+      eventType: data.eventType as CalendarEvent['eventType'],
+      visibility: data.visibility as CalendarEvent['visibility'],
+      updatedAtMs: Number(data.updatedAtMs || 0),
+    } satisfies CalendarEvent;
+  });
+
+  let partnerProfile: UserProfile | null = null;
+  if (partnerUid) {
+    const partnerSnap = await getDocFromServer(doc(db, 'users', sanitizeId(partnerUid)));
+    if (partnerSnap.exists()) {
+      partnerProfile = mapDocToUserProfile(partnerSnap.data(), coupleCode);
+    }
+  }
+
+  return { tasks, events, partnerProfile };
+}
+

@@ -69,6 +69,7 @@ export interface TaskItem {
   subtasks: Subtask[];
   completedAtMs: number;
   createdAtMs?: number;
+  updatedAtMs?: number;
 }
 
 export interface CalendarEvent {
@@ -81,6 +82,7 @@ export interface CalendarEvent {
   alarmTime: string;
   eventType: CalendarEventType;
   visibility: VisibilityMode;
+  updatedAtMs?: number;
 }
 
 export interface ActivityLogItem {
@@ -132,6 +134,7 @@ export interface LocalProfile {
   bio: string;
   avatarDataUrl: string;
   bannerDataUrl: string;
+  bannerPreset?: string;
 }
 
 export interface UserProfile {
@@ -141,6 +144,9 @@ export interface UserProfile {
   bio?: string;
   avatarDataUrl?: string;
   bannerDataUrl?: string;
+  bannerPreset?: string;
+  isOnline?: boolean;
+  lastSeenMs?: number;
   coupleCode: string;
   dailyGoalTasks: number;
   currentStreak: number;
@@ -149,6 +155,33 @@ export interface UserProfile {
   completionDates: string[];
   totalFocusMinutes: number;
   totalTasksCompleted: number;
+}
+
+export type CallSessionStatus = 'ringing' | 'active' | 'ended' | 'declined';
+
+export interface TimedCallSession {
+  coupleCode: string;
+  callId: string;
+  callerUid: string;
+  callerName: string;
+  calleeUid: string;
+  status: CallSessionStatus;
+  durationSeconds: number;
+  startedAtMs: number;
+  endsAtMs: number;
+  offerSdp: string;
+  answerSdp: string;
+  endedByUid: string;
+  updatedAtMs: number;
+}
+
+export interface CallIceCandidateDoc {
+  id: string;
+  senderUid: string;
+  callId: string;
+  memberIds: string[];
+  candidateJson: string;
+  createdAtMs: number;
 }
 
 export interface CoupleSpace {
